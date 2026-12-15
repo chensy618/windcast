@@ -11,6 +11,9 @@ const fmtDay = new Intl.DateTimeFormat("en-GB", { timeZone: tz, weekday: "long",
 const fmtHour = new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit" });
 const fmtShort = new Intl.DateTimeFormat("en-GB", { timeZone: tz, weekday: "short", hour: "2-digit", minute: "2-digit" });
 const fmtDayShort = new Intl.DateTimeFormat("en-GB", { timeZone: tz, weekday: "short", day: "numeric" });
+const fmtDate0 = new Intl.DateTimeFormat("en-GB", { timeZone: tz, weekday: "short", day: "numeric", month: "short" });
+const fmtDate = { format: d => fmtDate0.format(d).replace(",", "") };                   // "Tue 15 Dec"
+const fmtDayNum = new Intl.DateTimeFormat("en-GB", { timeZone: tz, day: "numeric" });
 const fmtRun = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 const dayKey = d => new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(d);
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
@@ -27,14 +30,11 @@ const D2R = Math.PI / 180;
 // model order on the page: the best verified first within each input group
 const ORDER = ["dual-gno", "ecmwf-sfno", "ecmwf-mlp", "ecmwf-fno"];
 const CFG_COLORS = { "dual-gno": "#eb6834", "ecmwf-sfno": "#c0392b", "ecmwf-mlp": "#e67e22", "ecmwf-fno": "#8e44ad" };
-const PLACES = [["Tromsø", 69.649, 18.956], ["Bodø", 67.280, 14.405], ["Narvik", 68.438, 17.427], ["Harstad", 68.799, 16.541],
-  ["Alta", 69.969, 23.272], ["Hammerfest", 70.663, 23.682], ["Vadsø", 70.074, 29.749], ["Kirkenes", 69.727, 30.045],
-  ["Mo i Rana", 66.313, 14.142], ["Svolvær", 68.234, 14.568], ["Finnsnes", 69.230, 17.981], ["Mosjøen", 65.837, 13.190],
-  ["Kiruna", 67.856, 20.225], ["Luleå", 65.584, 22.155], ["Rovaniemi", 66.503, 25.729], ["Ivalo", 68.658, 27.540],
-  ["Karasjok", 69.472, 25.511], ["Andenes", 69.316, 16.119], ["Sortland", 68.697, 15.414], ["Honningsvåg", 70.982, 25.970]];
 
-const S = { grid: null, verif: null, index: null, F: null, obs: {}, hours: [], times: [], cfg: null, pix: {}, loc: null,
-            view: "table", dim: "2d", hour: 0, playing: null, verifScope: store.get("wc-verif") || "station" };
+const S = { grid: null, verif: null, index: null, F: null, hours: [], times: [], cfg: null, pix: {}, loc: null,
+            view: "table", hour: 0, playing: null, verifScope: store.get("wc-verif") || "station",
+            obsIdx: new Map(), hist: new Map(), pastDays: 1,                          // the graph shows the past day
+            layers: Object.assign({ particles: true, stations: true }, JSON.parse(store.get("wc-layers") || "{}")) };
 
 // arrow pointing where the wind blows to (direction "from" + 180)
 function arrowSvg(dir, cls = "arrow", color = "currentColor") {
@@ -49,16 +49,20 @@ function bracket(h) {                                   // indices k, k+1 of the
   return [k, Math.min(1, Math.max(0, (h - L[k]) / (L[k + 1] - L[k])))];
 }
 const isStep = h => S.F.leads.includes(h);
+function interpAt(s, L, h) {                           // series s at the leads L -> [speed, dir, spread] at hour h
+  let k = 0; while (k < L.length - 2 && L[k + 1] <= h) k++;
+  const w = Math.min(1, Math.max(0, (h - L[k]) / (L[k + 1] - L[k])));
+  const uv = i => { const sp = s.speed[i], d = s.dir[i] * D2R; return [-sp * Math.sin(d), -sp * Math.cos(d)]; };
+  const a = uv(k), b = uv(k + 1), u = a[0] + (b[0] - a[0]) * w, v = a[1] + (b[1] - a[1]) * w;
+  return [Math.hypot(u, v), (Math.atan2(-u, -v) / D2R + 360) % 360, s.spread ? s.spread[k] + (s.spread[k + 1] - s.spread[k]) * w : null];
+}
 function hourly(s) {                                    // series at the model leads -> every hour
   if (!s) return s;
   const out = { speed: [], dir: [], spread: s.spread ? [] : null };
   for (const h of S.hours) {
-    const [k, w] = bracket(h);
-    const uv = i => { const sp = s.speed[i], d = s.dir[i] * D2R; return [-sp * Math.sin(d), -sp * Math.cos(d)]; };
-    const a = uv(k), b = uv(k + 1), u = a[0] + (b[0] - a[0]) * w, v = a[1] + (b[1] - a[1]) * w;
-    out.speed.push(Math.hypot(u, v));
-    out.dir.push((Math.atan2(-u, -v) / D2R + 360) % 360);
-    if (s.spread) out.spread.push(s.spread[k] + (s.spread[k + 1] - s.spread[k]) * w);
+    const [sp, d, sd] = interpAt(s, S.F.leads, h);
+    out.speed.push(sp); out.dir.push(d);
+    if (s.spread) out.spread.push(sd);
   }
   return out;
 }
@@ -142,8 +146,53 @@ function series(cfg = S.cfg) {
   const raw = S.loc.kind === "station" ? (stationById(S.loc.id).fc[cfg] || null) : cellSeries(cfg, S.loc.i, S.loc.j);
   return raw ? hourly(raw) : raw;
 }
-function obsFor() { return S.loc.kind === "station" ? (S.obs[S.loc.id] || []) : []; }
-function obsAt(t) { const key = t.toISOString().slice(0, 13); return obsFor().find(o => o[0] === key) || null; }
+function addObs(obs) {                                 // station -> hour key -> [speed, dir]
+  for (const [id, rows] of Object.entries(obs || {})) {
+    let m = S.obsIdx.get(id); if (!m) S.obsIdx.set(id, m = new Map());
+    for (const o of rows) m.set(o[0], [o[1], o[2]]);
+  }
+}
+const hourKey = t => new Date(t).toISOString().slice(0, 13);
+function obsOf(id, t) { const m = S.obsIdx.get(id); const o = m && m.get(hourKey(t)); return o ? [hourKey(t), o[0], o[1]] : null; }
+function obsAt(t) { return S.loc.kind === "station" ? obsOf(S.loc.id, t) : null; }
+
+// ---------- earlier runs (the past days on the graph) ----------
+const runTime = r => Date.UTC(+r.slice(0, 4), +r.slice(4, 6) - 1, +r.slice(6, 8), +r.slice(9, 11));
+function earlierRuns() {                                // runs before the shown one, newest first
+  const t0 = runTime(S.F.run);
+  return [...new Set([...(S.index.runs || []), ...(S.index.archive || [])])].filter(r => runTime(r) < t0).sort().reverse();
+}
+function loadHist(r) {
+  if (!S.hist.has(r)) S.hist.set(r, (async () => {
+    const F = await getJSON(`runs/${r}/forecast.json`);
+    try { addObs((await getJSON(`runs/${r}/obs.json`)).obs); } catch (e) { /* no observations */ }
+    return { run: r, init: runTime(r), leads: F.leads, st: new Map(F.stations.map(s => [s.id, s.fc])) };
+  })().catch(e => { console.warn(e); return null; }));
+  return S.hist.get(r);
+}
+function pastStart() { return runTime(S.F.run) - S.pastDays * 86400e3; }
+function histNeeded() {                                 // the runs that cover the chosen past days
+  const out = [], start = pastStart();
+  for (const r of earlierRuns()) { out.push(r); if (runTime(r) <= start) break; }
+  return S.pastDays > 0 ? out : [];
+}
+// the past hours: each hour from the newest earlier run that covers it (its shortest lead)
+async function pastSeries(cfg, id) {
+  const t0 = runTime(S.F.run), start = Math.max(pastStart(), Math.min(t0, ...histNeeded().map(runTime)));
+  const H = await Promise.all(histNeeded().map(loadHist));
+  const out = { times: [], speed: [], dir: [] };
+  for (let t = start; t < t0; t += 3600e3) {
+    out.times.push(new Date(t));
+    let v = null;
+    for (const h of H) {
+      if (!h || h.init > t) continue;
+      const fc = h.st.get(id), s = fc && fc[cfg], lead = (t - h.init) / 3600e3;
+      if (s && lead <= h.leads[h.leads.length - 1]) { v = interpAt(s, h.leads, lead); break; }
+    }
+    out.speed.push(v ? v[0] : null); out.dir.push(v ? v[1] : null);
+  }
+  return out;
+}
 
 // ---------- rendering ----------
 function renderAll() {
@@ -171,7 +220,8 @@ function renderNow() {
 function renderTable() {
   const s = series(), msg = $("tbl-msg");
   if (s === undefined) { $("tbl").innerHTML = ""; msg.hidden = false; msg.textContent = "Loading the forecast for this place…"; return; }
-  if (!s) { $("tbl").innerHTML = ""; msg.hidden = false; msg.textContent = "This model has no forecast here (outside the MEPS area). Choose an ECMWF model or another place."; return; }
+  if (!s) { $("tbl").innerHTML = ""; msg.hidden = false; msg.textContent = S.cfg === "dual-gno" ? "WindCast has no forecast here (outside the MEPS area). Choose an ECMWF model or another place."
+    : "This model has no forecast here: the ECMWF models cover the land only. Choose WindCast or another place."; return; }
   msg.hidden = true;
   const hasObs = S.loc.kind === "station", now = Date.now(), k0 = Math.max(0, nowIndex() - 6);
   let h = `<thead><tr><th>Time</th><th class="c">Wind</th><th class="num">Speed</th>${s.spread ? '<th class="num">Spread</th>' : ""}${hasObs ? '<th class="num">Observed</th>' : ""}</tr></thead><tbody>`;
@@ -189,55 +239,97 @@ function renderTable() {
   }
   $("tbl").innerHTML = h + "</tbody>";
 }
-function renderGraph() {
-  const s = series(), box = $("chart");
-  const all = $("all-models").checked && S.loc.kind === "station";
-  $("all-wrap").hidden = S.loc.kind !== "station";
-  if (!s) { box.innerHTML = `<p class="msg">${s === undefined ? "Loading…" : "This model has no forecast here."}</p>`; $("legend").innerHTML = ""; return; }
-  const W = Math.max(300, box.clientWidth), H = 300, m = { l: 40, r: 12, t: 14, b: 64 };
-  const t0 = S.times[0].getTime(), t1 = S.times[S.times.length - 1].getTime();
-  const obs = obsFor().map(o => [new Date(o[0] + ":00:00Z").getTime(), o[1], o[2]]).filter(o => o[0] >= t0 && o[0] <= t1);
-  const others = all ? Object.keys(S.F.configs).filter(c => c !== S.cfg).map(c => [c, series(c)]).filter(x => x[1]) : [];
-  const vals = [...s.speed, ...obs.map(o => o[1]), ...(s.spread ? s.speed.map((v, k) => v + s.spread[k]) : []), ...others.flatMap(x => x[1].speed)];
-  const ymax = Math.max(4, Math.ceil(Math.max(...vals) / 2) * 2 + 1);
-  const x = t => m.l + (t - t0) / (t1 - t0) * (W - m.l - m.r), y = v => H - m.b - v / ymax * (H - m.t - m.b);
-  const path = arr => arr.map((v, k) => `${k ? "L" : "M"}${x(S.times[k].getTime()).toFixed(1)},${y(v).toFixed(1)}`).join("");
-  let g = "";
-  const step = ymax > 14 ? 4 : 2;
-  for (let v = 0; v <= ymax; v += step) g += `<line x1="${m.l}" x2="${W - m.r}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${m.l - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`;
-  S.times.forEach((d, k) => {
-    const hh = fmtHour.format(d), t = d.getTime();
-    if (+hh.slice(0, 2) % 6 === 0) g += `<text x="${x(t)}" y="${H - m.b + 16}" text-anchor="middle">${hh.slice(0, 2)}</text>`;
-    if (hh.startsWith("00") || k === 0) g += `<line x1="${x(t)}" x2="${x(t)}" y1="${m.t}" y2="${H - m.b}" stroke="var(--line)"/><text x="${x(t) + 4}" y="${H - 6}" style="font-weight:600">${fmtDayShort.format(d)}</text>`;
-  });
-  const nowT = Date.now();
-  if (nowT > t0 && nowT < t1) g += `<line x1="${x(nowT)}" x2="${x(nowT)}" y1="${m.t}" y2="${H - m.b}" stroke="var(--muted)" stroke-dasharray="3 3"/><text x="${x(nowT) + 4}" y="${m.t + 10}">Now</text>`;
-  if (s.spread) {
-    const up = s.speed.map((v, k) => v + s.spread[k]), lo = s.speed.map((v, k) => Math.max(0, v - s.spread[k]));
-    g += `<path d="${path(up)}${lo.map((_, k) => { const q = lo.length - 1 - k; return `L${x(S.times[q].getTime())},${y(lo[q])}`; }).join("")}Z" fill="var(--band)"/>`;
+let graphToken = 0;
+async function renderGraph() {
+  const token = ++graphToken, box = $("chart"), cur = series();
+  const isSt = S.loc.kind === "station", all = $("all-models").checked && isSt;
+  $("all-wrap").hidden = !isSt;
+  if (!cur) { box.innerHTML = `<p class="msg">${cur === undefined ? "Loading…" : "This model has no forecast here."}</p>`; $("legend").innerHTML = ""; return; }
+  const cfgs = [S.cfg, ...(all ? Object.keys(S.F.configs).filter(c => c !== S.cfg) : [])];
+  // past days (stations only): the earlier runs, loaded on first use
+  let past = null;
+  if (isSt && S.pastDays > 0 && earlierRuns().length) {
+    if (!box.querySelector("svg")) box.innerHTML = `<p class="msg">Loading the past days…</p>`;
+    const ps = await Promise.all(cfgs.map(c => pastSeries(c, S.loc.id)));
+    if (token !== graphToken) return;                     // a newer render started meanwhile
+    past = Object.fromEntries(cfgs.map((c, n) => [c, ps[n]]));
   }
+  const np = past ? past[S.cfg].times.length : 0;
+  const times = [...(past ? past[S.cfg].times : []), ...S.times], N = times.length;
+  const line = c => {                                    // the full series of configuration c (null where missing)
+    const s = c === S.cfg ? cur : series(c), p = past && past[c];
+    if (!s) return null;
+    return { speed: [...(p ? p.speed : []), ...s.speed], dir: [...(p ? p.dir : []), ...s.dir],
+             spread: s.spread ? [...new Array(np).fill(null), ...s.spread] : null };
+  };
+  const s = line(S.cfg), others = cfgs.slice(1).map(c => [c, line(c)]).filter(x => x[1]);
+  const W = Math.max(300, box.clientWidth), H = 330, m = { l: 40, r: 12, t: 46, b: 52 };
+  const tA = times[0].getTime(), tB = times[N - 1].getTime(), t0 = S.times[0].getTime(), nowT = Date.now();
+  const obs = isSt ? times.map(t => obsAt(t)).filter(Boolean).map(o => [new Date(o[0] + ":00:00Z").getTime(), o[1], o[2]]) : [];
+  const fin = v => v != null && isFinite(v);
+  const vals = [...s.speed, ...obs.map(o => o[1]), ...(s.spread ? s.speed.map((v, k) => fin(s.spread[k]) ? v + s.spread[k] : v) : []), ...others.flatMap(x => x[1].speed)].filter(fin);
+  const ymax = Math.max(4, Math.ceil(Math.max(...vals) / 2) * 2 + 1);
+  const pw = W - m.l - m.r, pph = pw / Math.max(1, N - 1);      // pixels per hour
+  const x = t => m.l + (t - tA) / (tB - tA) * pw, y = v => H - m.b - v / ymax * (H - m.t - m.b);
+  const path = arr => { let d = "", pen = false; arr.forEach((v, k) => { if (!fin(v)) { pen = false; return; } d += `${pen ? "L" : "M"}${x(times[k].getTime()).toFixed(1)},${y(v).toFixed(1)}`; pen = true; }); return d; };
+  let g = "";
+  // the past (before now) lightly shaded
+  const nx = Math.min(Math.max(x(nowT), m.l), W - m.r);
+  if (nowT > tA) g += `<rect x="${m.l}" y="${m.t}" width="${nx - m.l}" height="${H - m.t - m.b}" fill="var(--past)"/>`;
+  // date header: one cell per day above the plot, day lines through it
+  const midnight = t => t.getTime() - (+fmtHour.format(t).slice(0, 2) * 60 + t.getMinutes()) * 60e3;
+  const days = [];
+  for (let k = 0; k < N; k++) { const d = dayKey(times[k]); if (!days.length || days[days.length - 1].key !== d) days.push({ key: d, k0: k, k1: k }); else days[days.length - 1].k1 = k; }
+  days.forEach((d, n) => {
+    const xa = n ? x(midnight(times[d.k0])) : m.l, xb = n < days.length - 1 ? x(midnight(times[d.k1 + 1])) : W - m.r;   // days split at local midnight, on the "00" label
+    const wd = xb - xa, lab = wd > 88 ? fmtDate.format(times[d.k0]) : wd > 44 ? fmtDayShort.format(times[d.k0]) : wd > 16 ? fmtDayNum.format(times[d.k0]) : "";
+    g += `<rect x="${xa}" y="4" width="${wd}" height="24" rx="4" fill="${n % 2 ? "var(--day-b)" : "var(--day-a)"}"/>`;
+    if (lab) g += `<text class="day-lab" x="${(xa + xb) / 2}" y="20" text-anchor="middle">${lab}</text>`;
+    if (n) g += `<line x1="${xa}" x2="${xa}" y1="4" y2="${H - m.b}" stroke="var(--line)"/>`;
+  });
+  for (let v = 0; v <= ymax; v += ymax > 14 ? 4 : 2) g += `<line x1="${m.l}" x2="${W - m.r}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)" stroke-dasharray="${v ? "2 3" : ""}"/><text x="${m.l - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`;
+  // hour labels and arrows, thinned to the width
+  const hs = [3, 6, 12, 24].find(n => n * pph >= 30) || 24, as = [1, 2, 3, 6, 12, 24].find(n => n * pph >= 15) || 24;
+  times.forEach((d, k) => {
+    const hh = +fmtHour.format(d).slice(0, 2), X = x(d.getTime());
+    if (hh % hs === 0) g += `<text x="${X}" y="${H - m.b + 15}" text-anchor="middle">${String(hh).padStart(2, "0")}</text>`;
+    if (hh % as === 0 && fin(s.dir[k])) g += `<g transform="translate(${X},${H - m.b + 33}) rotate(${s.dir[k] + 180})"><path d="M0 -6 L4 3 L0 1.1 L-4 3 Z" fill="${k < np ? "var(--muted)" : "var(--accent)"}"/></g>`;
+  });
+  // start of the shown run, and now
+  if (np) g += `<line x1="${x(t0)}" x2="${x(t0)}" y1="${m.t}" y2="${H - m.b}" stroke="var(--accent)" stroke-dasharray="2 3" opacity=".7"/><text x="${x(t0) + 4}" y="${m.t + 22}" class="mark-lab">Run ${fmtRun.format(new Date(t0)).replace(",", "").replace(":00", "")} UTC</text>`;
+  if (nowT > tA && nowT < tB) g += `<line x1="${x(nowT)}" x2="${x(nowT)}" y1="${m.t - 10}" y2="${H - m.b}" stroke="var(--fg)" stroke-width="1.2"/><text x="${x(nowT) + 4}" y="${m.t - 2}" class="mark-lab" style="fill:var(--fg)">Now ${fmtHour.format(new Date(nowT))}</text>`;
+  if (s.spread) {
+    const ks = [...Array(N).keys()].filter(k => fin(s.spread[k]));
+    const up = ks.map(k => `${x(times[k].getTime()).toFixed(1)},${y(s.speed[k] + s.spread[k]).toFixed(1)}`), lo = ks.map(k => `${x(times[k].getTime()).toFixed(1)},${y(Math.max(0, s.speed[k] - s.spread[k])).toFixed(1)}`).reverse();
+    g += `<path d="M${up.join("L")}L${lo.join("L")}Z" fill="var(--band)"/>`;
+  }
+  const cut = (arr, a, b) => arr.map((v, k) => (k >= a && k <= b ? v : null));    // a part of a series
   for (const [c, o] of others) g += `<path d="${path(o.speed)}" fill="none" stroke="${CFG_COLORS[c]}" stroke-width="1.5" opacity=".75"/>`;
-  g += `<path d="${path(s.speed)}" fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-linejoin="round"/>`;
-  for (const o of obs) g += `<circle cx="${x(o[0])}" cy="${y(o[1])}" r="3" fill="var(--obs)" stroke="var(--panel)" stroke-width="1.5"/>`;
-  S.hours.forEach((hr, k) => { if (isStep(hr)) g += `<circle cx="${x(S.times[k].getTime())}" cy="${y(s.speed[k])}" r="3.5" fill="var(--accent)" stroke="var(--panel)" stroke-width="2"/>`; });
-  S.hours.forEach((hr, k) => { if (hr % 3 === 0) g += `<g transform="translate(${x(S.times[k].getTime())},${H - m.b + 34}) rotate(${s.dir[k] + 180})"><path d="M0 -6 L4 3 L0 1.1 L-4 3 Z" fill="var(--accent)"/></g>`; });
+  if (np) g += `<path d="${path(cut(s.speed, 0, np))}" fill="none" stroke="var(--accent)" stroke-width="2" opacity=".55" stroke-linejoin="round"/>`;
+  g += `<path d="${path(cut(s.speed, np, N))}" fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-linejoin="round"/>`;
+  for (const o of obs) g += `<circle cx="${x(o[0])}" cy="${y(o[1])}" r="${pph < 3 ? 2.2 : 3}" fill="var(--obs)" stroke="var(--panel)" stroke-width="1.2"/>`;
+  S.hours.forEach((hr, k) => { if (isStep(hr)) g += `<circle cx="${x(S.times[k].getTime())}" cy="${y(cur.speed[k])}" r="5.5" fill="var(--accent)" stroke="var(--panel)" stroke-width="2.2"/>`; });   // the model's own forecast times (every 6 h)
   g += `<text x="${m.l - 6}" y="${m.t - 4}" text-anchor="end">m/s</text>`;
-  box.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Wind speed forecast">${g}<rect id="hit" x="${m.l}" y="${m.t}" width="${W - m.l - m.r}" height="${H - m.t - m.b}" fill="transparent"/><line id="xh" y1="${m.t}" y2="${H - m.b}" stroke="var(--fg)" opacity="0"/></svg><div class="tip" id="gtip" hidden></div>`;
-  let lg = `<span><span class="sw" style="background:var(--accent)"></span>${S.F.configs[S.cfg].label}</span>`;
+  box.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Wind speed, past and forecast">${g}<rect id="hit" x="${m.l}" y="${m.t}" width="${pw}" height="${H - m.t - m.b}" fill="transparent"/><line id="xh" y1="${m.t}" y2="${H - m.b}" stroke="var(--fg)" opacity="0"/></svg><div class="tip" id="gtip" hidden></div>`;
+  const short = c => S.F.configs[c].label.split(" · ")[0];   // "WindCast", not its inputs
+  let lg = `<span><span class="sw sw-fc"></span>${short(S.cfg)} forecast</span>`;
+  if (np) lg += `<span><span class="sw" style="background:var(--accent);opacity:.55"></span>Earlier runs (past)</span>`;
   if (s.spread) lg += `<span><span class="sw" style="background:var(--band);height:10px"></span>Spread (±1 sd)</span>`;
   if (obs.length) lg += `<span><span class="sw" style="background:var(--obs);width:7px;height:7px;border-radius:50%"></span>Observed</span>`;
-  for (const [c] of others) lg += `<span><span class="sw" style="background:${CFG_COLORS[c]}"></span>${S.F.configs[c].label}</span>`;
+  for (const [c] of others) lg += `<span><span class="sw" style="background:${CFG_COLORS[c]}"></span>${short(c)}</span>`;
   $("legend").innerHTML = lg;
   const hit = box.querySelector("#hit"), xh = box.querySelector("#xh"), tip = $("gtip");
-  hit.addEventListener("mousemove", e => {
-    const r = hit.getBoundingClientRect(), tx = t0 + (e.clientX - r.left) / r.width * (t1 - t0);
-    const k = Math.max(0, Math.min(S.times.length - 1, Math.round((tx - t0) / 3600e3)));
-    const X = x(S.times[k].getTime()); xh.setAttribute("x1", X); xh.setAttribute("x2", X); xh.setAttribute("opacity", .35);
-    const o = obsAt(S.times[k]);
-    tip.innerHTML = `<b>${fmtShort.format(S.times[k])}</b><br>${fmt(s.speed[k])} m/s${s.spread ? ` ±${fmt(s.spread[k])}` : ""} ${arrowSvg(s.dir[k], "arrow sm")}${o ? `<br>Observed ${fmt(o[1])} m/s` : ""}` +
+  const at = e => {
+    const r = hit.getBoundingClientRect(), k = Math.max(0, Math.min(N - 1, Math.round((e.clientX - r.left) / r.width * (N - 1))));
+    const X = x(times[k].getTime()); xh.setAttribute("x1", X); xh.setAttribute("x2", X); xh.setAttribute("opacity", .35);
+    const o = isSt ? obsAt(times[k]) : null, sp = s.spread && fin(s.spread[k]) ? ` ±${fmt(s.spread[k])}` : "";
+    tip.innerHTML = `<b>${fmtDate.format(times[k])}, ${fmtHour.format(times[k])}</b>${k < np ? ' <span class="muted">earlier run</span>' : ""}<br>${fmt(s.speed[k])} m/s${sp} ${arrowSvg(s.dir[k], "arrow sm")}${o ? `<br>Observed ${fmt(o[1])} m/s ${arrowSvg(o[2], "arrow sm")}` : ""}` +
       others.map(([c, q]) => `<br><span style="color:${CFG_COLORS[c]}">${S.F.configs[c].label} ${fmt(q.speed[k])}</span>`).join("");
-    tip.hidden = false; tip.style.left = Math.min(X + 12, W - 260) + "px"; tip.style.top = "16px";
-  });
+    tip.hidden = false; const tw = tip.offsetWidth; tip.style.left = (X + 12 + tw > W ? X - 12 - tw : X + 12) + "px"; tip.style.top = (m.t + 4) + "px";
+  };
+  hit.addEventListener("mousemove", at);
+  hit.addEventListener("touchstart", e => at(e.touches[0]), { passive: true });
+  hit.addEventListener("touchmove", e => at(e.touches[0]), { passive: true });
   hit.addEventListener("mouseleave", () => { tip.hidden = true; xh.setAttribute("opacity", 0); });
 }
 
@@ -254,35 +346,14 @@ function ramp(stops, v) {
   }
   return stops[stops.length - 1][1];
 }
-const M = { shade: null, land: null, coast: null, U: null, V: null, pair: null, field: -1 };
-function prepareStatic(bg) {                            // hillshade factor, land mask and coastline from bg.webp
-  const W = S.grid.width, H = S.grid.height, p = readPixels(bg);
-  M.shade = new Float32Array(W * H); M.land = new Uint8Array(W * H);
-  // hillshade factor: 1 on flat ground (bg value 0.64), brighter on slopes facing the light, darker away from it
-  for (let k = 0; k < W * H; k++) { M.land[k] = p[k * 4 + 3] > 0 ? 1 : 0; M.shade[k] = Math.min(1.2, Math.max(0.6, 1 + 0.6 * ((p[k * 4] - 120) / 135 - 0.64))); }
-  const c = $("c-coast"), x = c.getContext("2d"), im = x.createImageData(W, H), d = im.data;
-  for (let i = 1; i < H - 1; i++) for (let j = 1; j < W - 1; j++) {
-    const k = i * W + j;
-    if (M.land[k] && (!M.land[k - 1] || !M.land[k + 1] || !M.land[k - W] || !M.land[k + W])) { d[k * 4 + 3] = 255; }
-  }
-  x.putImageData(im, 0, 0);
-  $("labels").innerHTML = PLACES.map(([nm, la, lo]) => {
-    const [i, j] = pixelOf(la, lo);
-    return (i < 8 || j < 8 || i > H - 90 || j > W - 8) ? "" : `<span class="place" style="left:${j / W * 100}%;top:${i / H * 100}%">${nm}</span>`;
-  }).join("");
-}
-function drawLabelsTo(lab) {
-  const W = S.grid.width, H = S.grid.height;
-  lab.font = "600 15px Inter, system-ui, sans-serif"; lab.textBaseline = "middle"; lab.lineJoin = "round";
-  for (const [nm, la, lo] of PLACES) {
-    const [i, j] = pixelOf(la, lo);
-    if (i < 8 || j < 8 || i > H - 90 || j > W - 8) continue;
-    lab.beginPath(); lab.arc(j, i, 3, 0, 7); lab.fillStyle = "#1b2a35"; lab.fill();
-    lab.lineWidth = 4; lab.strokeStyle = "rgba(255,255,255,.85)"; lab.strokeText(nm, j + 7, i);
-    lab.fillStyle = "#1b2a35"; lab.fillText(nm, j + 7, i);
-  }
-}
-function curPixPair() { const p = S.pix[S.cfg]; if (!p) return null; const [k, w] = bracket(S.hour); return p.arr[k] && p.arr[k + 1] ? [p.arr[k], p.arr[k + 1], w, k] : null; }
+// Layers, bottom to top: the OpenStreetMap map (pale; Sweden, Finland, the sea), the forecast colours
+// (a canvas in a Leaflet pane, redrawn for each view at screen resolution), Kartverket's grey
+// topographic map multiplied over them (coast, relief, roads, names; Norway), then the wind flow, the
+// stations and the chosen place on canvases above the map.
+const M = { hov: null, map: null, U: null, V: null, FU: null, FV: null, field: -1, raf: 0, rf: false };
+const BASE = { kv: "https://cache.kartverket.no/v1/wmts/1.0.0/topograatone/default/webmercator/{z}/{y}/{x}.png",
+               osm: "https://tile.openstreetmap.org/{z}/{x}/{y}.png" };
+function curPixPair(cfg = S.cfg) { const p = S.pix[cfg]; if (!p) return null; const [k, w] = bracket(S.hour); return p.arr[k] && p.arr[k + 1] ? [p.arr[k], p.arr[k + 1], w, k] : null; }
 function frameUV(p) {                                   // packed frame -> u, v (Float32) ; NaN where no data
   const n = p.length / 4, U = new Float32Array(n), V = new Float32Array(n);
   for (let k = 0; k < n; k++) {
@@ -299,57 +370,142 @@ function buildField() {                                 // interpolated u, v of 
   const [pa, pb, w, k] = pp, [Ua, Va] = uvOf(S.cfg, k, pa), [Ub, Vb] = uvOf(S.cfg, k + 1, pb), n = Ua.length;
   if (!M.U || M.U.length !== n) { M.U = new Float32Array(n); M.V = new Float32Array(n); }
   for (let q = 0; q < n; q++) { M.U[q] = Ua[q] + (Ub[q] - Ua[q]) * w; M.V[q] = Va[q] + (Vb[q] - Va[q]) * w; }
+  if (M.field !== S.cfg) { M.field = S.cfg; P.landIdx = null; }    // a new model: new particle start cells
+  const fp = S.F.area && S.F.area.fill && curPixPair("area");     // the fill of the area, same hour
+  if (fp) {
+    const [Fa, Ga] = uvOf("area", fp[3], fp[0]), [Fb, Gb] = uvOf("area", fp[3] + 1, fp[1]), nf = Fa.length;
+    if (!M.FU || M.FU.length !== nf) { M.FU = new Float32Array(nf); M.FV = new Float32Array(nf); }
+    for (let q = 0; q < nf; q++) { M.FU[q] = Fa[q] + (Fb[q] - Fa[q]) * fp[2]; M.FV[q] = Ga[q] + (Gb[q] - Ga[q]) * fp[2]; }
+  } else M.FU = null;
   return true;
 }
-function sizeCanvases() { for (const id of ["c-wind", "c-coast", "c-top"]) { const c = $(id); c.width = S.grid.width; c.height = S.grid.height; } sizeParticles(); }
+// wind at a fractional cell (fi, fj) into WU, WV: bilinear in u, v; the nearest cell next to a gap;
+// false outside the forecast (no allocation: called for every pixel of the view)
+let WU = 0, WV = 0;
+function windInto(fi, fj) {
+  const W = S.grid.width, H = S.grid.height, i = Math.floor(fi), j = Math.floor(fj);
+  if (i < 0 || j < 0 || i >= H - 1 || j >= W - 1) return false;
+  const q = i * W + j, U = M.U, V = M.V, a = U[q], b = U[q + 1], c = U[q + W], d = U[q + W + 1];
+  if (a === a && b === b && c === c && d === d) {
+    const x = fj - j, y = fi - i, w00 = (1 - x) * (1 - y), w01 = x * (1 - y), w10 = (1 - x) * y, w11 = x * y;
+    WU = a * w00 + b * w01 + c * w10 + d * w11; WV = V[q] * w00 + V[q + 1] * w01 + V[q + W] * w10 + V[q + W + 1] * w11;
+    return true;
+  }
+  const n = Math.round(fi) * W + Math.round(fj);
+  if (U[n] !== U[n]) return false;
+  WU = U[n]; WV = V[n]; return true;
+}
+function windAt(fi, fj) { return windInto(fi, fj) ? [WU, WV] : null; }
+// the fill at lat / lon into WU, WV (bilinear on its 0.25 deg grid); false where it has none
+function fillInto(lat, lon) {
+  const f = S.F.area.fill, [h, w] = f.shape, fi = (f.lat[0] - lat) / (f.lat[0] - f.lat[1]) * (h - 1), fj = (lon - f.lon[0]) / (f.lon[1] - f.lon[0]) * (w - 1);
+  const i = Math.floor(fi), j = Math.floor(fj);
+  if (i < 0 || j < 0 || i >= h - 1 || j >= w - 1) return false;
+  const q = i * w + j, U = M.FU, V = M.FV, x = fj - j, y = fi - i, w00 = (1 - x) * (1 - y), w01 = x * (1 - y), w10 = (1 - x) * y, w11 = x * y;
+  WU = U[q] * w00 + U[q + 1] * w01 + U[q + w] * w10 + U[q + w + 1] * w11; WV = V[q] * w00 + V[q + 1] * w01 + V[q + w] * w10 + V[q + w + 1] * w11;
+  return WU === WU && WV === WV;
+}
+// the fill is used where WindCast has no forecast, and outside the 1 km grid for the other models
+const fillHere = (fi, fj) => !!M.FU && (S.cfg === "dual-gno" || fi < 0 || fj < 0 || fi >= S.grid.height - 85 || fj >= S.grid.width - 1);
+const toCell = (lat, lon) => pixelOf(lat, lon);        // [fi, fj], fractional cell indices
+const cellLL = (fi, fj) => latlon(fi, fj);
+function overlaysSize() {
+  const box = $("map"), dpr = Math.min(2, window.devicePixelRatio || 1), w = box.clientWidth, h = box.clientHeight;
+  for (const [id, f] of [["c-wind", Math.min(dpr, 1.5)], ["c-particles", dpr], ["c-over", dpr]]) {
+    const c = $(id), cw = Math.max(1, Math.round(w * f)), ch = Math.max(1, Math.round(h * f));
+    if (c.width !== cw || c.height !== ch) { c.width = cw; c.height = ch; }
+  }
+  return { w, h, dpr };
+}
+function drawField() {                                  // the forecast colours for the current view
+  const c = $("c-wind"), x = c.getContext("2d"), m = M.map, cw = c.width, ch = c.height, f = cw / $("map").clientWidth;
+  const im = x.createImageData(cw, ch), d = im.data;
+  if (M.U) {
+    const lat = new Float64Array(ch), lon = new Float64Array(cw);           // Web Mercator: lat by row, lon by column
+    for (let y = 0; y < ch; y++) lat[y] = m.containerPointToLatLng([0, (y + 0.5) / f]).lat;
+    for (let xx = 0; xx < cw; xx++) lon[xx] = m.containerPointToLatLng([(xx + 0.5) / f, 0]).lng;
+    const ci = S.grid.i_coef, cj = S.grid.j_coef, H = S.grid.height, W = S.grid.width;
+    for (let y = 0; y < ch; y++) {
+      if (lat[y] < RECT.s || lat[y] > RECT.n) continue;
+      const a = (lat[y] - 67) / 5, a2 = a * a, a3 = a2 * a;
+      for (let xx = 0; xx < cw; xx++) {
+        if (lon[xx] < RECT.w || lon[xx] > RECT.e) continue;
+        const b = (lon[xx] - 20) / 10, b2 = b * b;
+        const fi = (ci[0] + ci[1] * a + ci[2] * b + ci[3] * a2 + ci[4] * a * b + ci[5] * b2 + ci[6] * a3 + ci[7] * a2 * b + ci[8] * a * b2 + ci[9] * b2 * b) * H;
+        const fj = (cj[0] + cj[1] * a + cj[2] * b + cj[3] * a2 + cj[4] * a * b + cj[5] * b2 + cj[6] * a3 + cj[7] * a2 * b + cj[8] * a * b2 + cj[9] * b2 * b) * W;
+        if (!windInto(fi, fj) && !(fillHere(fi, fj) && fillInto(lat[y], lon[xx]))) continue;
+        const li = Math.min(255, Math.round(Math.sqrt(WU * WU + WV * WV) / 0.15)) * 3, p = (y * cw + xx) * 4;
+        d[p] = LUT[li]; d[p + 1] = LUT[li + 1]; d[p + 2] = LUT[li + 2]; d[p + 3] = 255;
+      }
+    }
+  }
+  x.putImageData(im, 0, 0);
+}
+function placeField() {                                 // the field canvas covers the view (it moves with the map pane)
+  const c = $("c-wind"), sz = M.map.getSize();
+  c.style.width = sz.x + "px"; c.style.height = sz.y + "px";
+  L.DomUtil.setPosition(c, M.map.containerPointToLayerPoint([0, 0]));
+}
+function redraw(field = true) {                         // after a pan / zoom / resize; the field only when it stopped
+  if (!M.map) return;
+  overlaysSize(); if (field) { placeField(); drawField(); } drawOver();
+  const c = $("c-particles"); c.getContext("2d").clearRect(0, 0, c.width, c.height);
+  P.vis = null;
+}
+function scheduleRedraw(field = true) { M.rf = M.rf || field; if (!M.raf) M.raf = requestAnimationFrame(() => { M.raf = 0; const f = M.rf; M.rf = false; redraw(f); }); }
 function drawMap() {
-  $("lead-out").textContent = `${fmtShort.format(S.times[S.hour])}`;
+  const t = S.times[S.hour];
+  $("lead-out").innerHTML = `${fmtDate.format(t)}<b>${fmtHour.format(t)}</b>`;
   $("lead").value = S.hour;
   const msg = $("map-msg");
-  if (!M.shade || !buildField()) { msg.hidden = false; msg.textContent = "Loading the map…"; return; }
+  if (!M.map || !buildField()) { msg.hidden = false; msg.textContent = "Loading the map…"; return; }
   msg.hidden = true;
-  const W = S.grid.width, H = S.grid.height, c = $("c-wind").getContext("2d");
-  const im = c.createImageData(W, H), d = im.data;
-  for (let q = 0; q < W * H; q++) {
-    const u = M.U[q];
-    if (u !== u) { if (M.land[q]) { const g = 196 * M.shade[q]; d[q * 4] = g; d[q * 4 + 1] = g + 3; d[q * 4 + 2] = g + 6; d[q * 4 + 3] = 255; } continue; }
-    const sp = Math.hypot(u, M.V[q]), li = Math.min(255, Math.round(sp / 0.15)) * 3, f = M.shade[q];
-    d[q * 4] = LUT[li] * f; d[q * 4 + 1] = LUT[li + 1] * f; d[q * 4 + 2] = LUT[li + 2] * f; d[q * 4 + 3] = 255;
-  }
-  c.putImageData(im, 0, 0);
+  overlaysSize(); placeField(); drawField(); drawOver();
   startParticles();
-  if (S.dim === "3d") update3d();
   if (Z.full && !$("map-card").hidden) showCard();
 }
-// moving particles that follow the wind (drawn at screen resolution)
-const P = { n: 0, x: null, y: null, age: null, raf: 0, landIdx: null };
-function sizeParticles() {
-  const c = $("c-particles"), inner = $("map-inner"), dpr = Math.min(2, window.devicePixelRatio || 1) * Math.min(Z.z, 3);
-  c.width = Math.max(1, Math.round(inner.offsetWidth * dpr)); c.height = Math.max(1, Math.round(inner.offsetHeight * dpr));
+// moving particles that follow the wind (positions in cells, drawn in screen pixels)
+const P = { n: 0, x: null, y: null, age: null, raf: 0, landIdx: null, vis: null };
+function visibleCells() {                               // [j0, j1, i0, i1] of the view
+  const s = M.map.getSize(), cs = [[0, 0], [s.x, 0], [0, s.y], [s.x, s.y]].map(p => { const ll = M.map.containerPointToLatLng(p); return toCell(ll.lat, ll.lng); });
+  return [Math.min(...cs.map(c => c[1])), Math.max(...cs.map(c => c[1])), Math.min(...cs.map(c => c[0])), Math.max(...cs.map(c => c[0]))];
 }
-function seed(k) {
-  const q = P.landIdx[(Math.random() * P.landIdx.length) | 0];
-  P.x[k] = q % S.grid.width + Math.random(); P.y[k] = Math.floor(q / S.grid.width) + Math.random(); P.age[k] = Math.random() * 80 | 0;
+function seed(k) {                                      // a start cell with a forecast, inside the view
+  const vis = P.vis;
+  for (let n = 0; n < 8; n++) {
+    const q = P.landIdx[(Math.random() * P.landIdx.length) | 0], j = q % S.grid.width, i = Math.floor(q / S.grid.width);
+    if (vis && n < 7 && (j < vis[0] || j > vis[1] || i < vis[2] || i > vis[3])) continue;
+    P.x[k] = j + Math.random(); P.y[k] = i + Math.random(); P.age[k] = Math.random() * 80 | 0; return;
+  }
 }
 function startParticles() {
-  if (!P.landIdx) { const a = []; for (let q = 0; q < M.land.length; q += 3) if (M.land[q]) a.push(q); P.landIdx = Uint32Array.from(a); }
-  if (!P.n) { P.n = 3500; P.x = new Float32Array(P.n); P.y = new Float32Array(P.n); P.age = new Uint16Array(P.n); for (let k = 0; k < P.n; k++) seed(k); }
-  if (!P.raf && S.view === "map" && S.dim === "2d") P.raf = requestAnimationFrame(stepParticles);
+  if (!P.landIdx) { const a = []; for (let q = 0; q < M.U.length; q += 2) if (M.U[q] === M.U[q]) a.push(q); P.landIdx = Uint32Array.from(a.length ? a : [0]); }
+  if (!P.n) { P.n = 1800; P.x = new Float32Array(P.n); P.y = new Float32Array(P.n); P.age = new Uint16Array(P.n); for (let k = 0; k < P.n; k++) seed(k); }
+  if (!S.layers.particles) { stopParticles(); const c = $("c-particles"); c.getContext("2d").clearRect(0, 0, c.width, c.height); return; }
+  if (!P.raf && S.view === "map") P.raf = requestAnimationFrame(stepParticles);
 }
 function stopParticles() { cancelAnimationFrame(P.raf); P.raf = 0; }
 function stepParticles() {
   P.raf = 0;
-  if (S.view !== "map" || S.dim !== "2d" || !M.U) return;
-  const c = $("c-particles"), x = c.getContext("2d"), W = S.grid.width, sx = c.width / W, sy = c.height / S.grid.height;
+  if (S.view !== "map" || !M.U || !S.layers.particles || !M.map) return;
+  if (!P.vis) {                                         // a new view: start cells in it, the cell size on the screen
+    P.vis = visibleCells();
+    const ll = M.map.getCenter(), [fi, fj] = toCell(ll.lat, ll.lng), a = cellLL(fi, fj), b = cellLL(fi, fj + 1);
+    P.kpx = M.map.latLngToContainerPoint(a).distanceTo(M.map.latLngToContainerPoint(b));   // px per cell
+    for (let k = 0; k < P.n; k++) seed(k);
+  }
+  const c = $("c-particles"), x = c.getContext("2d"), dpr = c.width / $("map").clientWidth, m = M.map;
   x.globalCompositeOperation = "destination-in"; x.fillStyle = "rgba(0,0,0,.92)"; x.fillRect(0, 0, c.width, c.height);
-  x.globalCompositeOperation = "source-over"; x.strokeStyle = "rgba(255,255,255,.8)"; x.lineWidth = 1.1 * (sx > 1.2 ? 1.5 : 1) * Math.min(Z.z, 3) / Z.z;
+  x.globalCompositeOperation = "source-over"; x.strokeStyle = "rgba(255,255,255,.7)"; x.lineWidth = 1.1 * dpr;
   x.beginPath();
-  const K = 0.35 / Math.sqrt(Z.z);                     // cells per frame per m/s (slower when zoomed in)
+  const K = 0.12 / Math.max(0.3, Math.sqrt(P.kpx || 1)), W = S.grid.width;   // cells per frame per m/s
+  const scr = (fi, fj) => { const p = m.latLngToContainerPoint(cellLL(fi - 0.5, fj - 0.5)); return [p.x * dpr, p.y * dpr]; };
   for (let k = 0; k < P.n; k++) {
     const j = P.x[k] | 0, i = P.y[k] | 0, q = i * W + j, u = M.U[q];
     if (u !== u || P.age[k] > 90) { seed(k); continue; }
-    const nx = P.x[k] + u * K * 0.25, ny = P.y[k] - M.V[q] * K * 0.25;
-    x.moveTo(P.x[k] * sx, P.y[k] * sy); x.lineTo(nx * sx, ny * sy);
+    const nx = P.x[k] + u * K, ny = P.y[k] - M.V[q] * K;
+    const a = scr(P.y[k], P.x[k]), b = scr(ny, nx);
+    x.moveTo(a[0], a[1]); x.lineTo(b[0], b[1]);
     P.x[k] = nx; P.y[k] = ny; P.age[k]++;
     if (nx < 0 || ny < 0 || nx >= W || ny >= S.grid.height) seed(k);
   }
@@ -361,24 +517,63 @@ function drawScale() {
   for (let i = 0; i < c.width; i++) { const col = ramp(SPEED_STOPS, 25 * i / (c.width - 1)); x.fillStyle = `rgb(${col.map(Math.round).join(",")})`; x.fillRect(i, 0, 1, c.height); }
   $("scale-ticks").innerHTML = [0, 5, 10, 15, 20, 25].map(v => `<span style="left:${v / 25 * 100}%">${v}</span>`).join("");
 }
-function drawMarks() {
-  const c = $("c-top").getContext("2d"); c.clearRect(0, 0, S.grid.width, S.grid.height);
-  for (const st of S.F.stations) { c.beginPath(); c.arc(st.j, st.i, 3, 0, 7); c.fillStyle = "rgba(255,255,255,.9)"; c.fill(); c.lineWidth = 1.2; c.strokeStyle = "#1b2a35"; c.stroke(); }
+function drawMarks() { drawOver(); }
+const locLL = () => S.loc.kind === "station" ? (st => [st.lat, st.lon])(stationById(S.loc.id)) : cellLL(S.loc.i, S.loc.j);
+function drawOver() {                                   // stations and the chosen place
+  if (!M.map || !S.F) return;
+  const cv = $("c-over"), c = cv.getContext("2d"), dpr = cv.width / Math.max(1, $("map").clientWidth), m = M.map;
+  c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, cv.width, cv.height); c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const a = m.latLngToContainerPoint([RECT.n, RECT.w]), b = m.latLngToContainerPoint([RECT.s, RECT.e]), sz = m.getSize();
+  c.beginPath(); c.rect(0, 0, sz.x, sz.y); c.rect(a.x, a.y, b.x - a.x, b.y - a.y);   // cover all but the rectangle
+  c.fillStyle = css("--panel"); c.fill("evenodd");
+  if (S.layers.stations) drawStations(c, m);
   if (S.loc) {
-    c.beginPath(); c.arc(S.loc.j, S.loc.i, 10, 0, 7); c.lineWidth = 4; c.strokeStyle = "#fff"; c.stroke();
-    c.beginPath(); c.arc(S.loc.j, S.loc.i, 10, 0, 7); c.lineWidth = 2.5; c.strokeStyle = css("--mark"); c.stroke();
+    const p = m.latLngToContainerPoint(locLL());
+    c.beginPath(); c.arc(p.x, p.y, 10, 0, 7); c.lineWidth = 4; c.strokeStyle = "#fff"; c.stroke();
+    c.lineWidth = 2.5; c.strokeStyle = css("--mark"); c.stroke();
   }
-  if (S.dim === "3d") update3d();
 }
-function nearStation(i, j, tol) {
+// Stations: the size grows with the zoom. With an observation for the hour shown: filled with the
+// observed speed (the map's colours); without one: a small light ring. Names from zoom 8, where they do not overlap; the station under the mouse is larger.
+function drawStations(c, m) {
+  const t = S.times[S.hour], z = m.getZoom(), R = Math.max(2.4, Math.min(6, 2.4 + (z - 5) * 0.75));
+  const pts = S.F.stations.map(st => ({ st, p: m.latLngToContainerPoint([st.lat, st.lon]), o: obsOf(st.id, t) }));
+  c.lineJoin = "round"; c.lineCap = "round";
+  for (const { st, p, o } of pts) if (!o) {
+    const r = R * (st.id === M.hov ? 1.5 : 0.85);
+    c.beginPath(); c.arc(p.x, p.y, r, 0, 7); c.fillStyle = "rgba(255,255,255,.45)"; c.fill();
+    c.lineWidth = 1.2; c.strokeStyle = "rgba(20,35,46,.8)"; c.stroke();
+  }
+  for (const { st, p, o } of pts) if (o) {
+    const r = R * (st.id === M.hov ? 1.5 : 1);
+    c.beginPath(); c.arc(p.x, p.y, r, 0, 7);
+    c.fillStyle = `rgb(${ramp(SPEED_STOPS, o[1]).map(Math.round).join(",")})`; c.fill();
+    c.lineWidth = 1.6; c.strokeStyle = "#fff"; c.stroke();
+    c.lineWidth = 0.8; c.strokeStyle = "rgba(20,35,46,.6)"; c.beginPath(); c.arc(p.x, p.y, r + 1.2, 0, 7); c.stroke();
+  }
+  if (z < 8) return;
+  c.font = `600 11px ${css("--font-body")}`; c.textBaseline = "middle"; c.lineWidth = 3;
+  const boxes = [], sel = S.loc && S.loc.kind === "station" ? S.loc.id : null;
+  pts.sort((u, v) => (v.st.id === sel) - (u.st.id === sel) || (v.st.id === M.hov) - (u.st.id === M.hov));
+  for (const { st, p } of pts) {
+    const w = c.measureText(st.name).width, x0 = p.x + R + 5, y0 = p.y, b = [x0 - 2, y0 - 8, x0 + w + 2, y0 + 8];
+    if (b[2] < 0 || b[0] > m.getSize().x || boxes.some(q => b[0] < q[2] && b[2] > q[0] && b[1] < q[3] && b[3] > q[1])) continue;
+    boxes.push(b);
+    c.strokeStyle = "rgba(255,255,255,.9)"; c.strokeText(st.name, x0, y0); c.fillStyle = "#14232e"; c.fillText(st.name, x0, y0);
+  }
+}
+const fin = v => v != null && isFinite(v);
+function redrawOver() { if (!M.ro) M.ro = requestAnimationFrame(() => { M.ro = 0; drawOver(); }); }   // stations only (hover)
+function nearStation(i, j, tol) {                       // in cells (my location)
   let best = null, bd = tol;
   for (const st of S.F.stations) { const d = Math.hypot(st.i - i, st.j - j); if (d < bd) { bd = d; best = st; } }
   return best;
 }
-function pick(i, j, tol) {
-  const st = nearStation(i, j, tol);
-  if (st) setStation(st); else setCell(i, j);
-  if (Z.full) showCard();
+function stationAtPoint(pt, tol = 10) {                 // in screen pixels (clicks, hover)
+  if (!S.layers.stations) return null;
+  let best = null, bd = tol;
+  for (const st of S.F.stations) { const d = M.map.latLngToContainerPoint([st.lat, st.lon]).distanceTo(pt); if (d < bd) { bd = d; best = st; } }
+  return best;
 }
 function showCard() {
   const s = series(), k = S.hour;
@@ -386,115 +581,124 @@ function showCard() {
   $("card-val").innerHTML = s ? `${fmtShort.format(S.times[k])}: <b>${fmt(s.speed[k])} m/s</b> ${arrowSvg(s.dir[k], "arrow sm")}` : (s === undefined ? "Loading…" : "No forecast from this model here");
   $("map-card").hidden = false;
 }
-function hover(i, j, px, py, tol, box) {
-  const tip = $("map-tip");
-  if (i < 0 || j < 0 || i >= S.grid.height || j >= S.grid.width || !M.U) { tip.hidden = true; return; }
-  const q = i * S.grid.width + j, st = nearStation(i, j, tol), u = M.U[q];
-  if (u !== u && !st && !M.land[q]) { tip.hidden = true; return; }
-  const ll = latlon(i, j);
-  tip.innerHTML = (st ? `<b>${st.name}</b><br>` : `<b>${ll[0].toFixed(2)}° N, ${ll[1].toFixed(2)}° E</b><br>`) +
-    (u === u ? `${Math.hypot(u, M.V[q]).toFixed(1)} m/s ${arrowSvg((Math.atan2(-u, -M.V[q]) / D2R + 360) % 360, "arrow sm")}` : "No forecast from this model here");
+function hover(e) {
+  if (!inRect(e.latlng)) { $("map-tip").hidden = true; if (M.hov) { M.hov = null; redrawOver(); } return; }
+  const tip = $("map-tip"), st = stationAtPoint(e.containerPoint), [fi, fj] = toCell(e.latlng.lat, e.latlng.lng);
+  if ((st ? st.id : null) !== M.hov) { M.hov = st ? st.id : null; redrawOver(); }
+  const w = !M.U ? null : windAt(fi, fj) || (fillHere(fi, fj) && fillInto(e.latlng.lat, e.latlng.lng) ? [WU, WV] : null);
+  if (!w && !st) { tip.hidden = true; return; }
+  tip.innerHTML = (st ? `<b>${st.name}</b><br>` : `<b>${e.latlng.lat.toFixed(2)}° N, ${e.latlng.lng.toFixed(2)}° E</b><br>`) +
+    (w ? `Forecast ${Math.hypot(w[0], w[1]).toFixed(1)} m/s ${arrowSvg((Math.atan2(-w[0], -w[1]) / D2R + 360) % 360, "arrow sm")}` : "No forecast from this model here");
+  const o = st && obsOf(st.id, S.times[S.hour]);
+  if (o) tip.innerHTML += `<br>Observed ${fmt(o[1])} m/s ${arrowSvg(o[2], "arrow sm")}`;
   tip.hidden = false;
-  tip.style.left = Math.min(px + 14, box.width - 200) + "px"; tip.style.top = Math.max(py - 54, 4) + "px";
+  const bw = $("map").clientWidth;
+  tip.style.left = Math.min(e.containerPoint.x + 14, bw - 200) + "px"; tip.style.top = Math.max(e.containerPoint.y - 54, 4) + "px";
+}
+function clickMap(e) {
+  if (!inRect(e.latlng)) return;
+  const st = stationAtPoint(e.containerPoint);
+  if (st) setStation(st);
+  else {
+    const [fi, fj] = toCell(e.latlng.lat, e.latlng.lng), i = Math.round(fi), j = Math.round(fj);
+    if (i < 0 || j < 0 || i >= S.grid.height || j >= S.grid.width) return;
+    setCell(i, j);
+  }
+  if (Z.full) showCard();
+}
+// The map shows a lat / lon rectangle around all the stations (a true rectangle in Web Mercator;
+// forecast.json "area", set in web/pipeline/area.py); everything outside it is covered. Where
+// WindCast has no forecast in it (east of about 29-31 E south of 70 N), the map shows the fill of
+// the run (area/lead_LL.webp, the IFS + AIFS mean).
+const RECT = { s: 64.8, n: 71.4, w: 11.0, e: 31.8 };
+function setArea() { const b = S.F.area && S.F.area.box; if (b) [RECT.s, RECT.n, RECT.w, RECT.e] = b; }
+const inRect = ll => ll.lat >= RECT.s && ll.lat <= RECT.n && ll.lng >= RECT.w && ll.lng <= RECT.e;
+function gridBounds() { return L.latLngBounds([RECT.s, RECT.w], [RECT.n, RECT.e]); }
+function initLeaflet() {
+  const m = L.map("lmap", { zoomControl: false, attributionControl: true, zoomAnimation: false, keyboard: false,
+                            scrollWheelZoom: false, dragging: !L.Browser.mobile, zoomSnap: 0.25, zoomDelta: 0.5, minZoom: 4, maxZoom: 13,
+                            preferCanvas: true });
+  const b = gridBounds(), tb = b.pad(0.05);
+  L.tileLayer(BASE.osm, { maxZoom: 13, bounds: tb, className: "osm-under", attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }).addTo(m);
+  m.createPane("field").style.zIndex = 250; m.getPane("field").appendChild($("c-wind"));
+  m.createPane("kv").style.zIndex = 260; m.getPane("kv").classList.add("kv-pane");
+  L.tileLayer(BASE.kv, { pane: "kv", maxZoom: 13, bounds: tb, attribution: '© <a href="https://www.kartverket.no/">Kartverket</a>' }).addTo(m);
+  m.attributionControl.setPrefix(false);
+  m.fitBounds(b); m.setMaxBounds(b); m.options.maxBoundsViscosity = 1;
+  const fitZoom = () => m.setMinZoom(Math.max(2, m.getBoundsZoom(b)));   // no zooming out past the rectangle
+  fitZoom(); m.on("resize", fitZoom);
+  m.on("move", () => scheduleRedraw(false));             // the field moves with the map; stations, flow follow
+  m.on("moveend zoomend resize", () => scheduleRedraw(true));
+  m.on("click", clickMap);
+  m.on("mousemove", hover);
+  m.on("mouseout", () => { $("map-tip").hidden = true; if (M.hov) { M.hov = null; redrawOver(); } });
+  M.map = m;
 }
 function initMap() {
-  const top = $("c-top");
-  const pos = e => { const r = top.getBoundingClientRect(); return { i: Math.round((e.clientY - r.top) / r.height * S.grid.height), j: Math.round((e.clientX - r.left) / r.width * S.grid.width), px: e.clientX - r.left, py: e.clientY - r.top, tol: 8 * S.grid.width / r.width, r }; };
-  top.addEventListener("click", e => { if (Z.dragged) return; const q = pos(e); pick(q.i, q.j, q.tol / Z.z); });
-  top.addEventListener("mousemove", e => { if (Z.drag) return; const q = pos(e); const r = $("map").getBoundingClientRect(); hover(q.i, q.j, e.clientX - r.left, e.clientY - r.top, q.tol / Z.z, r); });
-  top.addEventListener("mouseleave", () => { $("map-tip").hidden = true; });
   $("lead").addEventListener("input", e => { stop(); S.hour = +e.target.value; drawMap(); });
+  const stepBy = n => { stop(); S.hour = Math.max(0, Math.min(S.hours.length - 1, S.hour + n)); drawMap(); };
+  $("step-back").addEventListener("click", () => stepBy(-1));
+  $("step-fwd").addEventListener("click", () => stepBy(1));
+  document.addEventListener("keydown", e => {                 // ← / → step the hour (unless typing or on the slider)
+    if (S.view !== "map" || e.altKey || e.ctrlKey || e.metaKey || /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName)) return;
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); stepBy(e.key === "ArrowLeft" ? -1 : 1); }
+  });
+  for (const b of document.querySelectorAll("[data-layer]")) {
+    b.checked = !!S.layers[b.dataset.layer];
+    b.addEventListener("change", () => {
+      S.layers[b.dataset.layer] = b.checked; store.set("wc-layers", JSON.stringify(S.layers)); mapHint();
+      if (M.U) drawMap();
+    });
+  }
   $("play").addEventListener("click", () => (S.playing ? stop() : play()));
-  document.querySelectorAll("[data-dim]").forEach(b => b.addEventListener("click", () => {
-    document.querySelectorAll("[data-dim]").forEach(x => x.setAttribute("aria-pressed", x === b)); setDim(b.dataset.dim);
-  }));
-  new ResizeObserver(() => { fitInner(); sizeParticles(); }).observe($("map"));
   drawScale();
+  mapHint();
   initZoom();
 }
 
-// ---------- full view: zoom and pan ----------
-const Z = { full: false, z: 1, tx: 0, ty: 0, drag: null, dragged: false, pts: new Map(), pinch: null, sharpen: 0 };
-function fitInner() {
-  const inner = $("map-inner"), box = $("map");
-  const bw = box.clientWidth, bh = box.clientHeight, ar = S.grid ? S.grid.width / S.grid.height : 964 / 1033;
-  if (!Z.full) {                                        // page view: fill the width, crop top and bottom evenly
-    const w = bw, h = w / ar;
-    inner.style.width = w + "px"; inner.style.height = h + "px";
-    inner.style.left = "0px"; inner.style.top = (bh - h) / 2 + "px";
-    inner.style.transform = ""; inner.style.setProperty("--z", 1);
-    return;
-  }
-  const w = Math.min(bw, bh * ar), h = w / ar;
-  inner.style.width = w + "px"; inner.style.height = h + "px";
-  inner.style.left = (bw - w) / 2 + "px"; inner.style.top = (bh - h) / 2 + "px";
-  applyZoom();
-}
-function applyZoom() {
-  const inner = $("map-inner"), box = $("map");
-  if (!Z.full) return;
-  const w = inner.offsetWidth * Z.z, h = inner.offsetHeight * Z.z, bw = box.clientWidth, bh = box.clientHeight;
-  const ox = inner.offsetLeft, oy = inner.offsetTop;               // keep at least a quarter of the map in view
-  Z.tx = Math.min(bw * 0.75 - ox, Math.max(bw * 0.25 - ox - w, Z.tx));
-  Z.ty = Math.min(bh * 0.75 - oy, Math.max(bh * 0.25 - oy - h, Z.ty));
-  inner.style.transform = `translate(${Z.tx}px, ${Z.ty}px) scale(${Z.z})`;
-  inner.style.setProperty("--z", Z.z);
-  box.classList.toggle("zoomed", Z.z > 3);
-  clearTimeout(Z.sharpen); Z.sharpen = setTimeout(sizeParticles, 150);
-}
-function zoomAt(f, px, py) {                             // zoom by factor f around (px, py) in map-box pixels
-  const inner = $("map-inner"), z2 = Math.min(16, Math.max(1, Z.z * f));
-  const ax = px - inner.offsetLeft, ay = py - inner.offsetTop;
-  Z.tx = ax - (ax - Z.tx) * z2 / Z.z; Z.ty = ay - (ay - Z.ty) * z2 / Z.z; Z.z = z2;
-  if (z2 === 1) { Z.tx = 0; Z.ty = 0; }
-  applyZoom();
+// ---------- full view, zoom ----------
+const Z = { full: false };
+function ensureMap() {                                  // Leaflet needs a visible box: made on the first view of the map
+  if (M.map || !window.L) return !!M.map;
+  initLeaflet(); return true;
 }
 function setFull(on) {
-  Z.full = on; Z.z = 1; Z.tx = 0; Z.ty = 0;
+  Z.full = on;
   $("view-map").classList.toggle("full", on); document.body.classList.toggle("map-open", on);
-  $("map-zoom").hidden = !on; $("map-card").hidden = true;
+  $("map-card").hidden = true;
   $("map-full").setAttribute("aria-label", on ? "Close the full map" : "Open the full map"); $("map-full").title = $("map-full").getAttribute("aria-label");
   $("map-full-icon").setAttribute("d", on ? "M5 5l10 10M15 5L5 15" : "M3 8V3h5M12 3h5v5M17 12v5h-5M8 17H3v-5");
-  $("map").classList.remove("zoomed");
-  fitInner(); sizeParticles(); if (M.U) drawMap();
+  if (!M.map) return;
+  M.map.invalidateSize();
+  if (on) { M.map.scrollWheelZoom.enable(); M.map.dragging.enable(); }
+  else { M.map.scrollWheelZoom.disable(); if (L.Browser.mobile) M.map.dragging.disable(); }
+  redraw(); if (M.U) drawMap();
 }
 function initZoom() {
-  const box = $("map"), rel = e => { const r = box.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  const box = $("map");
   $("map-full").addEventListener("click", () => setFull(!Z.full));
-  $("zoom-in").addEventListener("click", () => zoomAt(1.6, box.clientWidth / 2, box.clientHeight / 2));
-  $("zoom-out").addEventListener("click", () => zoomAt(1 / 1.6, box.clientWidth / 2, box.clientHeight / 2));
-  $("zoom-reset").addEventListener("click", () => { Z.z = 1; Z.tx = 0; Z.ty = 0; applyZoom(); });
+  $("zoom-in").addEventListener("click", () => M.map && M.map.zoomIn());
+  $("zoom-out").addEventListener("click", () => M.map && M.map.zoomOut());
+  $("zoom-reset").addEventListener("click", () => M.map && M.map.fitBounds(gridBounds()));
   $("card-go").addEventListener("click", () => { setFull(false); location.hash = "table"; });
-  document.addEventListener("keydown", e => { if (e.key === "Escape" && Z.full) setFull(false); });
+  const typing = () => /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName);
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape" && Z.full) setFull(false);
+    if (S.view !== "map" || !M.map || typing() || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === "+" || e.key === "=") M.map.zoomIn();
+    if (e.key === "-" || e.key === "_") M.map.zoomOut();
+  });
+  // on the page the wheel scrolls the page; with Ctrl / ⌘ (or a trackpad pinch) it zooms the map. The full view zooms with the wheel.
+  let wheelTip = 0;
   box.addEventListener("wheel", e => {
-    if (!Z.full || S.dim !== "2d") return;
-    e.preventDefault(); const [px, py] = rel(e); zoomAt(Math.exp(-e.deltaY * 0.0015), px, py);
-  }, { passive: false });
-  const inner = $("map-inner");
-  inner.addEventListener("pointerdown", e => {
-    if (!Z.full) return;
-    Z.pts.set(e.pointerId, rel(e)); inner.setPointerCapture(e.pointerId);
-    if (Z.pts.size === 1) { Z.drag = { p: rel(e), tx: Z.tx, ty: Z.ty }; Z.dragged = false; }
-    if (Z.pts.size === 2) { const [a, b] = [...Z.pts.values()]; Z.pinch = { d: Math.hypot(a[0] - b[0], a[1] - b[1]), z: Z.z }; }
-  });
-  inner.addEventListener("pointermove", e => {
-    if (!Z.full || !Z.pts.has(e.pointerId)) return;
-    Z.pts.set(e.pointerId, rel(e));
-    if (Z.pts.size === 2 && Z.pinch) {
-      const [a, b] = [...Z.pts.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
-      zoomAt(Z.pinch.z * d / Z.pinch.d / Z.z, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2); Z.dragged = true; return;
+    if (Z.full || !M.map) return;
+    if (!e.ctrlKey && !e.metaKey) {
+      const t = $("map-wheel"); t.hidden = false; clearTimeout(wheelTip); wheelTip = setTimeout(() => { t.hidden = true; }, 1300); return;
     }
-    if (Z.drag) {
-      const [x, y] = rel(e), dx = x - Z.drag.p[0], dy = y - Z.drag.p[1];
-      if (Math.hypot(dx, dy) > 4) { Z.dragged = true; box.classList.add("dragging"); $("map-tip").hidden = true; }
-      if (Z.dragged) { Z.tx = Z.drag.tx + dx; Z.ty = Z.drag.ty + dy; applyZoom(); }
-    }
-  });
-  const end = e => {
-    Z.pts.delete(e.pointerId); if (Z.pts.size < 2) Z.pinch = null;
-    if (Z.pts.size === 0) { Z.drag = null; box.classList.remove("dragging"); setTimeout(() => { Z.dragged = false; }, 0); }
-  };
-  inner.addEventListener("pointerup", end); inner.addEventListener("pointercancel", end);
+    e.preventDefault(); $("map-wheel").hidden = true;
+    M.map.setZoomAround(M.map.mouseEventToContainerPoint(e), M.map.getZoom() - e.deltaY * 0.01);
+  }, { passive: false, capture: true });
+  new ResizeObserver(() => { if (M.map) { M.map.invalidateSize(); scheduleRedraw(); } }).observe(box);
 }
 function play() {
   $("play-icon").setAttribute("d", "M5 4 H8.5 V16 H5 Z M11.5 4 H15 V16 H11.5 Z"); $("play").setAttribute("aria-label", "Pause");
@@ -506,87 +710,21 @@ function stop() {
   $("play-icon").setAttribute("d", "M6 4 L16 10 L6 16 Z"); $("play").setAttribute("aria-label", "Play");
 }
 
-// ---------- 3D view (three.js, loaded on first use) ----------
-const THREE_SRC = ["https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js",
-                   "https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"];
-const T = { ready: null, renderer: null, scene: null, camera: null, controls: null, mesh: null, tex: null, canvas: null, raf: 0 };
-function loadScript(src) { return new Promise((ok, err) => { const s = document.createElement("script"); s.src = src; s.onload = ok; s.onerror = () => err(new Error(src)); document.head.appendChild(s); }); }
-async function init3d() {
-  for (const s of THREE_SRC) await loadScript(s);
-  const THREE = window.THREE, box = $("map3d");
-  const W = S.grid.width, H = S.grid.height;
-  const elev = readPixels(await loadImg(DATA + "static/elevation.png"));
-  const nx = 321, ny = Math.round(nx * H / W);                       // mesh resolution (about 3 km)
-  const geo = new THREE.PlaneGeometry(W, H, nx - 1, ny - 1);
-  const pos = geo.attributes.position, EX = 6 / 1000;                  // 1 unit = 1 km; height x6
-  for (let v = 0; v < pos.count; v++) {
-    const c = v % nx, r = Math.floor(v / nx);
-    const j = Math.min(W - 1, Math.round(c / (nx - 1) * (W - 1))), i = Math.min(H - 1, Math.round(r / (ny - 1) * (H - 1)));
-    const k = (i * W + j) * 4;
-    pos.setZ(v, elev[k + 2] ? (elev[k] * 256 + elev[k + 1]) * EX : 0);
-  }
-  geo.computeVertexNormals();
-  T.canvas = document.createElement("canvas"); T.canvas.width = W; T.canvas.height = H;
-  T.tex = new THREE.CanvasTexture(T.canvas); T.tex.anisotropy = 4;
-  T.mesh = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ map: T.tex })); T.mesh.rotation.x = -Math.PI / 2;
-  T.scene = new THREE.Scene(); T.scene.add(T.mesh);
-  T.scene.add(new THREE.AmbientLight(0xffffff, 0.8));
-  const sun = new THREE.DirectionalLight(0xffffff, 0.45); sun.position.set(-400, 600, -300); T.scene.add(sun);
-  T.camera = new THREE.PerspectiveCamera(40, box.clientWidth / box.clientHeight, 1, 8000);
-  T.camera.position.set(80, 620, 760);
-  T.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-  T.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
-  T.renderer.setSize(box.clientWidth, box.clientHeight);
-  box.appendChild(T.renderer.domElement);
-  T.controls = new THREE.OrbitControls(T.camera, T.renderer.domElement);
-  T.controls.target.set(60, 0, -60); T.controls.maxPolarAngle = Math.PI * 0.47; T.controls.minDistance = 80; T.controls.maxDistance = 2200;
-  T.controls.enableDamping = true; T.controls.update();
-  const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
-  const hitAt = e => {
-    const r = T.renderer.domElement.getBoundingClientRect();
-    ndc.set((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1);
-    ray.setFromCamera(ndc, T.camera);
-    const h = ray.intersectObject(T.mesh)[0];
-    return h ? { i: Math.round((1 - h.uv.y) * (H - 1)), j: Math.round(h.uv.x * (W - 1)), px: e.clientX - r.left, py: e.clientY - r.top, r } : null;
-  };
-  let down = null;
-  T.renderer.domElement.addEventListener("pointerdown", e => { down = [e.clientX, e.clientY]; });
-  T.renderer.domElement.addEventListener("pointerup", e => {
-    if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
-    const q = hitAt(e); if (q) pick(q.i, q.j, 6);
+function mapHint() {
+  $("map-hint").textContent = "Click anywhere on the map to get the forecast for that 1 km cell. Use ← and → to step through the hours." +
+    (S.layers.stations ? " Dots are the 99 weather stations the models learned from. Where a station has an observation for the hour shown, its dot has the observed speed (same colours); rings are stations without one. Zoom in for their names." : "");
+}
+// day ticks and a now mark under the time slider
+function renderTimeline() {
+  const n = S.hours.length - 1, pos = k => `calc(9px + (100% - 18px) * ${k / n})`;
+  let h = "", first = n;
+  S.times.forEach((t, k) => {
+    if (k && dayKey(t) !== dayKey(S.times[k - 1])) { first = Math.min(first, k); h += `<span class="tl-day" style="left:${pos(k)}"><i></i>${fmtDayShort.format(t)}</span>`; }
   });
-  T.renderer.domElement.addEventListener("mousemove", e => { const q = hitAt(e); if (q) hover(q.i, q.j, q.px, q.py, 6, q.r); else $("map-tip").hidden = true; });
-  T.renderer.domElement.addEventListener("mouseleave", () => { $("map-tip").hidden = true; });
-  new ResizeObserver(() => { if (!box.clientWidth) return; T.camera.aspect = box.clientWidth / box.clientHeight; T.camera.updateProjectionMatrix(); T.renderer.setSize(box.clientWidth, box.clientHeight); }).observe(box);
+  const t0 = S.times[0].getTime(), nk = (Date.now() - t0) / 3600e3;
+  if (nk >= 0 && nk <= n) h += `<span class="tl-now" style="left:${pos(nk)}" title="Now"></span>`;
+  $("timeline").innerHTML = (first / n > 0.12 ? `<span class="tl-day first" style="left:${pos(0)}">${fmtDayShort.format(S.times[0])}</span>` : "") + h;
 }
-function update3d() {
-  if (!T.tex) return;
-  const x = T.canvas.getContext("2d");
-  x.fillStyle = css("--sea"); x.fillRect(0, 0, T.canvas.width, T.canvas.height);
-  for (const id of ["c-wind", "c-coast", "c-top"]) x.drawImage($(id), 0, 0);
-  drawLabelsTo(x);
-  T.tex.needsUpdate = true;
-}
-function loop() { T.raf = requestAnimationFrame(loop); T.controls.update(); T.renderer.render(T.scene, T.camera); }
-async function setDim(dim) {
-  S.dim = dim;
-  const is3 = dim === "3d";
-  $("map3d").hidden = !is3;
-  $("map-inner").hidden = is3;
-  $("map-hint").textContent = is3 ? "Drag to turn, scroll to zoom, click on land to choose a place. Heights are exaggerated six times."
-                                  : "Click anywhere on land to get the forecast for that 1 km cell. White dots are the 99 weather stations the models learned from.";
-  if (!is3) { cancelAnimationFrame(T.raf); if (M.U) startParticles(); return; }
-  stopParticles();
-  const msg = $("map-msg");
-  try {
-    if (!T.ready) { msg.hidden = false; msg.textContent = "Loading the 3D view…"; T.ready = init3d(); }
-    await T.ready; msg.hidden = true;
-    update3d(); cancelAnimationFrame(T.raf); loop();
-  } catch (e) {
-    msg.hidden = false; msg.textContent = "The 3D view could not be loaded. The 2D map still works."; console.error(e);
-  }
-}
-
 // ---------- model, run, verification ----------
 function meanChange(c) { const v = S.verif && S.verif.configs[c]; return v ? v.change_pct.reduce((a, b) => a + b, 0) / v.change_pct.length : null; }
 function fillModels() {
@@ -601,9 +739,10 @@ function fillModels() {
 function noteModel() {
   const c = S.F.configs[S.cfg], ch = meanChange(S.cfg);
   $("model-note").textContent = (ch != null ? `${Math.abs(ch).toFixed(1)} % lower error than IFS + AIFS. ` : "") +
-    (c.coverage < 0.99 ? `Covers ${Math.round(c.coverage * 100)} % of the map (the MEPS area).` : "");
+    (c.coverage < 0.99 ? `Covers ${Math.round(c.coverage * 100)} % of the land on the map (the MEPS area).` : "") +
+    (S.cfg === "dual-gno" ? " Over the sea it is not checked against observations: all its stations are on land." : "");
   $("scale-note").hidden = c.coverage >= 0.99;
-  $("scale-note").textContent = "No forecast from this model (outside the MEPS area)";
+  $("scale-note").textContent = "No forecast from this model here";
 }
 async function setModel(cfg) {
   S.cfg = cfg; store.set("wc-model", cfg); noteModel();
@@ -644,12 +783,14 @@ function renderVerif() {
 async function loadRun(run) {
   stop();
   S.F = await getJSON(`runs/${run}/forecast.json`);
-  try { S.obs = (await getJSON(`runs/${run}/obs.json`)).obs || {}; } catch (e) { S.obs = {}; }
+  setArea();
+  try { addObs((await getJSON(`runs/${run}/obs.json`)).obs); } catch (e) { /* no observations yet */ }
   const t0 = new Date(S.F.valid[0]).getTime(), last = S.F.leads[S.F.leads.length - 1];
   S.hours = Array.from({ length: last + 1 }, (_, h) => h);
   S.times = S.hours.map(h => new Date(t0 + h * 3600e3));
   S.pix = {}; uvCache.clear();
   $("lead").max = S.hours.length - 1;
+  renderTimeline();
   S.hour = Math.min(nowIndex(), S.hours.length - 1);
   $("stations").innerHTML = S.F.stations.map(s => `<option value="${s.name}">${s.municipality}</option>`).join("");
   fillModels();
@@ -659,9 +800,11 @@ async function loadRun(run) {
     setStation(st, false);
   } else renderAll();
   $("foot").textContent = `Run ${fmtRun.format(new Date(S.F.init))} UTC, made ${fmtRun.format(new Date(S.F.created))} UTC. Times are Norwegian time. ` +
-    `Observations: MET Norway (Frost). Input forecasts: ECMWF open data (IFS, AIFS), MET Norway (MEPS, AROME-Arctic). ECMWF and MET Norway data are licensed under CC BY 4.0.`;
+    `Observations: MET Norway (Frost). Input forecasts: ECMWF open data (IFS, AIFS), MET Norway (MEPS, AROME-Arctic). ECMWF and MET Norway data are licensed under CC BY 4.0. ` +
+    `Base map: Kartverket (CC BY 4.0), and © OpenStreetMap contributors outside Norway.`;
   if (S.view === "map") drawMap();
-  await loadConfig(S.cfg);
+  const fill = S.F.area && S.F.area.fill ? loadConfig("area").catch(e => { console.error(e); delete S.F.area.fill; }) : null;
+  await loadConfig(S.cfg); await fill;
   renderAll(); if (S.view === "map") drawMap();
 }
 
@@ -671,7 +814,7 @@ function show(v) {
   for (const n of VIEWS) { $("view-" + n).hidden = n !== v; $("tab-" + n).setAttribute("aria-selected", n === v); }
   if (v !== "map") { stop(); stopParticles(); }
   if (v === "graph") renderGraph();
-  if (v === "map") { fitInner(); sizeParticles(); drawMap(); drawMarks(); }
+  if (v === "map") { ensureMap(); if (M.map) M.map.invalidateSize(); drawMap(); }
 }
 document.querySelectorAll(".tabs button").forEach(b => b.addEventListener("click", () => { location.hash = b.dataset.view; }));
 window.addEventListener("hashchange", () => { const v = location.hash.slice(1); if (VIEWS.includes(v)) show(v); });
@@ -681,7 +824,7 @@ window.addEventListener("resize", () => { if (S.view === "graph" && S.loc) rende
 async function boot() {
   [S.grid, S.index] = await Promise.all([getJSON("static/grid.json"), getJSON("runs/index.json")]);
   try { S.verif = await getJSON("static/verification.json"); } catch (e) { S.verif = null; }
-  sizeCanvases(); initMap();
+  initMap();
   $("run").innerHTML = S.index.runs.map((r, k) => {
     const d = new Date(`${r.slice(0, 4)}-${r.slice(4, 6)}-${r.slice(6, 8)}T${r.slice(9, 11)}:00Z`);
     return `<option value="${r}">${fmtRun.format(d)} UTC${k === 0 ? " (latest)" : ""}</option>`;
@@ -694,7 +837,6 @@ async function boot() {
     const st = S.F.stations.find(s => s.name.toLowerCase() === e.target.value.trim().toLowerCase());
     if (st) { setStation(st); e.target.value = ""; }
   });
-  loadImg(DATA + "static/bg.webp").then(im => { prepareStatic(im); if (S.view === "map" && S.F) drawMap(); });
   const v0 = location.hash.slice(1);
   await loadRun(S.index.latest);
   show(VIEWS.includes(v0) ? v0 : "table");

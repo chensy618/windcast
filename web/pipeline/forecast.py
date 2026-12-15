@@ -24,8 +24,13 @@ cell, IFS where MEPS has none (scripts/build_group_samples.py).
 Writes OUT/runs/<YYYYMMDDTHH>/:
     <config>/lead_<LL>.webp   R = corrected speed / 0.2 m/s, G = group mean (uncorrected) speed / 0.2,
                               B = corrected direction (from) / 360 * 255; (0, 0, 0) = no data
-    forecast.json             run, leads, valid times, configurations, station forecasts
+    area/lead_<LL>.webp       IFS + AIFS mean over the map's area, shown where WindCast has none (area.py)
+    forecast.json             run, leads, valid times, configurations, station forecasts, area
 and updates OUT/static (background, elevation, grid geometry) if missing.
+
+Kept for good (training data) in ARCHIVE, laid out like the input data (see ARCHIVE/README.md):
+    <config>/<YYYY>/<config>_<YYYYMMDDTHH>_stations.npz   every configuration at the 99 stations
+    <config>/<YYYY>/<config>_<YYYYMMDDTHH>_grid.npz       configurations in ARCHIVE_GRID, 1 km grid
 """
 import argparse
 import json
@@ -49,6 +54,7 @@ from predict_terrain_grid import DESC, Cells  # noqa: E402
 from windcast.geo import to_plane  # noqa: E402
 from windcast.station_correction import upwind  # noqa: E402
 import dual  # noqa: E402  (web/pipeline/dual.py: WindCast, the four-field dual-scale GNO)
+import area  # noqa: E402  (web/pipeline/area.py: the map's area, IFS + AIFS where WindCast has none)
 
 ROOT = tso.ROOT
 ECMWF_FIELDS = ["10u", "10v", "2t", "msl", "sp", "t850"]
@@ -61,6 +67,8 @@ GROUP_LABEL["dual"] = "IFS + AIFS + MEPS + AROME-Arctic"
 CONFIGS["dual-gno"] = dict(group="dual", head="gno", label=f"WindCast · {GROUP_LABEL['dual']}")
 DATA0, GRID0 = tso.DATA, tso.GRID_FILE
 STATIC_VERSION = 3   # bump to rewrite OUT/static
+ARCHIVE = ROOT / "windcast_forecasts"   # kept for good (training data); run_latest.py adds the observations
+ARCHIVE_GRID = {"dual-gno"}       # configurations whose whole 1 km field is kept (others: stations only)
 CROP_SOUTH = 85      # southernmost image rows (km) left blank: the terrain grid has artefacts there
 
 
@@ -185,11 +193,30 @@ def run_config(head, group, D, g, tf, cells, wind, chunk=200_000):
     return res
 
 
-def publish(cfg, res, leads, run_dir, H1, W1, land_img, station_fc, configs):
-    """Map images of one configuration and its station forecasts (into station_fc, configs)."""
+def keep(cfg, res, leads, run_dir, H1, W1, stations):
+    """The full-precision forecast of one configuration into ARCHIVE (see the module docstring)."""
+    dst = ARCHIVE / cfg / run_dir.name[:4]
+    dst.mkdir(parents=True, exist_ok=True)
+    stem = f"{cfg}_{run_dir.name}"
+    sb, sc, ss = res["st"]
+    np.savez_compressed(dst / f"{stem}_stations.npz", station=np.asarray(stations).astype(str), leads=np.asarray(leads),
+                        base=sb.astype(np.float32), corr=sc.astype(np.float32), spread=ss.astype(np.float32))
+    if cfg in ARCHIVE_GRID:
+        base, corr, spread = res["grid"]
+        cell = np.flatnonzero(np.isfinite(corr).all((0, 2)))
+        np.savez_compressed(dst / f"{stem}_grid.npz", cell=cell.astype(np.int32), shape=np.array([H1, W1]),
+                            leads=np.asarray(leads), base=base[:, cell].astype(np.float16),
+                            corr=corr[:, cell].astype(np.float16), spread=spread[:, cell].astype(np.float16))
+
+
+def publish(cfg, res, leads, run_dir, H1, W1, land_img, station_fc, configs, sea=False):
+    """Map images of one configuration and its station forecasts (into station_fc, configs).
+    sea: show the forecast over the sea too (WindCast); otherwise land only."""
     base, corr, spread = res["grid"]
     cdir = run_dir / cfg
     cdir.mkdir(exist_ok=True)
+    shown = np.ones_like(land_img)
+    shown[-CROP_SOUTH:] = False                       # the terrain grid has artefacts there
     for k, ld in enumerate(leads):
         b = base[k].reshape(H1, W1, 2)[::-1]
         c = corr[k].reshape(H1, W1, 2)[::-1]
@@ -198,7 +225,7 @@ def publish(cfg, res, leads, run_dir, H1, W1, land_img, station_fc, configs):
         ok = np.isfinite(s1)
         px = np.stack([np.clip(np.rint(np.nan_to_num(s1) / 0.2), 1, 255), np.clip(np.rint(np.nan_to_num(s0) / 0.2), 1, 255),
                        np.rint(np.nan_to_num(d1) / 360 * 255) % 256], -1).astype(np.uint8)
-        px[~ok | ~land_img] = 0
+        px[~ok | ~(shown if sea else land_img)] = 0
         Image.fromarray(np.ascontiguousarray(px)).save(cdir / f"lead_{ld:02d}.webp", lossless=True, method=4)
     sb, sc, ss = res["st"]
     s1, d1 = speed_dir(sb + sc)
@@ -293,6 +320,7 @@ def main():
         for cfg in todo:
             res = run_config(CONFIGS[cfg]["head"], group, D, g, tf, cells, wind)
             publish(cfg, res, leads, run_dir, H1, W1, land_img, station_fc, configs)
+            keep(cfg, res, leads, run_dir, H1, W1, base_npz["station"])
             print(f"{cfg} done ({time.time() - t0:.0f} s)", flush=True)
         del D
         torch.cuda.empty_cache()
@@ -302,9 +330,7 @@ def main():
             print("dual-gno: inputs missing for", init, flush=True)
         else:
             t0 = time.time()
-            land = t["fields"][names.index("land_fraction")] > 0
             terr = t["fields"].reshape(len(names), -1).T.astype(np.float64)
-            terr[~land.reshape(-1)] = np.nan                     # sea: no forecast shown, not computed
             cells = {"grid": (t["lat"].reshape(-1).astype(float), t["lon"].reshape(-1).astype(float),
                               t["xy"].reshape(-1, 2).astype(float), terr),
                      "st": (t["lat"][ij[:, 0], ij[:, 1]].astype(float), t["lon"][ij[:, 0], ij[:, 1]].astype(float),
@@ -313,7 +339,8 @@ def main():
             dl = [int(x) for x in np.load(dual.STATS)["leads"]]
             assert leads is None or dl == leads, (dl, leads)
             leads = dl
-            publish("dual-gno", res, leads, run_dir, H1, W1, land_img, station_fc, configs)
+            publish("dual-gno", res, leads, run_dir, H1, W1, land_img, station_fc, configs, sea=True)
+            keep("dual-gno", res, leads, run_dir, H1, W1, base_npz["station"])
             print(f"dual-gno done ({time.time() - t0:.0f} s)", flush=True)
 
     assert configs, f"no configuration could be run for {init}"
@@ -339,7 +366,7 @@ def main():
             configs = {**old["configs"], **configs}
     out = dict(init=init.strftime("%Y-%m-%dT%H:00Z"), run=f"{init:%Y%m%dT%H}", leads=leads,
                valid=[(init + pd.Timedelta(hours=ld)).strftime("%Y-%m-%dT%H:00Z") for ld in leads],
-               configs=configs, stations=stations,
+               configs=configs, stations=stations, area=area.publish(init, run_dir, leads),
                created=pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%dT%H:%MZ"))
     (run_dir / "forecast.json").write_text(json.dumps(out, separators=(",", ":"), ensure_ascii=False))
     print("->", run_dir)
