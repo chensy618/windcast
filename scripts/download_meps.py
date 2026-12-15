@@ -64,11 +64,15 @@ def use_model(name):
 # About 333 x 378 MEPS cells on both MEPS grids (checked: inside, off the grid edges).
 WIN_KM = (-424, 464, -349, 414)
 # --window grid: the whole 1 km grid of static/terrain_descriptors_1km.npz (x -591..448, y -579..524 km)
-# + 10 km, for the website forecasts (the NWP configurations then cover the whole map)
+# + 10 km, for the website forecasts (the NWP configurations then cover the whole map), widened east
+# to the wide 2.5 km grid (below) so that WindCast covers the whole map area (web/pipeline/area.py)
+# --window wide: the wide 2.5 km grid of scripts/build_lam_samples.py --wide (x -447.5..580, y -377.5..440
+# km: the map area 64.8-71.4 N, 11-31.8 E + 20 km) + 12 km (training samples of the wide WindCast)
 # --window norway: mainland Norway (the 320 Frost 10 m wind stations and the coast's extreme points
 # span x -876..414, y -1038..366 km) + 50 km; 644 x 602 MEPS cells on both grids, off the edges.
 # Use with --out .../meps_no (track A, all of Norway).
-WINDOWS = {"north": WIN_KM, "grid": (-601, 458, -589, 534), "norway": (-926, 464, -1088, 416)}
+WINDOWS = {"north": WIN_KM, "grid": (-601, 592, -589, 534), "norway": (-926, 464, -1088, 416),
+           "wide": (-460, 592, -390, 452)}
 VARS = {  # output name: MEPS variable (any extra level / member dims: index 0)
     "u10": "x_wind_10m", "v10": "y_wind_10m", "fg10": "wind_speed_of_gust",
     "t2m": "air_temperature_2m", "rh2m": "relative_humidity_2m",
@@ -294,7 +298,7 @@ def main():
     p.add_argument("--out", type=Path, default=None)
     p.add_argument("--window", default="north", choices=list(WINDOWS),
                    help="north: Northern Norway (training samples); grid: the whole 1 km map (website); "
-                        "norway: mainland Norway (training on all of Norway)")
+                        "norway: mainland Norway (training on all of Norway); wide: the wide 2.5 km grid")
     p.add_argument("--timeout", type=float, default=180.0, help="seconds per run before an attempt is abandoned")
     p.add_argument("--vars", nargs="+", default=None, choices=list(VARS),
                    help="subset of the output variables (e.g. u10 v10 t2m msl for the hourly samples)")

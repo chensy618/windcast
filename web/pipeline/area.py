@@ -10,15 +10,15 @@ end east of about 29-31 E south of 70 N (Finland, Russia). Until WindCast covers
 the map shows the mean 10 m wind of IFS and AIFS (0.25 deg, not corrected) wherever WindCast has
 no value. Once WindCast covers AREA, the fill is no longer seen; FILL_MODELS can then be emptied.
 
-To let WindCast cover all of AREA: on the windcast.geo plane AREA spans x -426 .. 558 km,
-y -357 .. 419 km; with a 20 km margin x -446 .. 578, y -377 .. 439. Today's limits, to be widened
-together (the model is trained on the 2.5 km grid, so this means new samples and retraining):
-    scripts/download_meps.py      WINDOWS["grid"] (-601, 458, -589, 534): the live MEPS / AROME-Arctic
-                                  download (web/pipeline/run_latest.py, --window grid)
-    scripts/build_lam_samples.py  GRID_X -410 .. 450, GRID_Y -340 .. 405 (2.5 km): the regional input
-                                  grid of training and of dual.py
-    scripts/build_terrain_norway.py  X0, X1, Y0, Y1 = -926, 464, -1088, 416 (1 km terrain descriptors;
-                                  Copernicus GLO-90 outside Norway), then forecast.py's DESC grid
+WindCast over all of AREA (dual.WIDE): on the windcast.geo plane AREA spans x -426 .. 558 km,
+y -357 .. 419 km. Widened together, with 20 km of margin:
+    scripts/download_meps.py      --window wide (training files ROOT/<model>_wide) and --window grid
+                                  (live files) cover the wide 2.5 km grid
+    scripts/build_lam_samples.py  --wide: GRID_X_WIDE -447.5 .. 580, GRID_Y_WIDE -377.5 .. 440 (2.5 km)
+    windcast/training/train_dual_gno.py --wide (runs ..._wide)
+    scripts/build_terrain_wide.py the 1 km grid of the site widened east to 1140 columns
+Until dual.WIDE is set, WindCast covers the old 2.5 km grid and the fill shows elsewhere; with it the
+fill is no longer seen, and FILL_MODELS can be emptied.
 
 Writes OUT/runs/<YYYYMMDDTHH>/area/lead_<LL>.webp on the 0.25 deg grid around AREA, rows north ->
 south, coded like the model images (R = speed / 0.2 m/s, G = the same, B = direction (from) / 360

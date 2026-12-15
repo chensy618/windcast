@@ -70,15 +70,21 @@ def elevation_200m():
     W, H = int(round((X1 - X0) / FINE)), int(round((Y1 - Y0) / FINE))
     dst_t = from_origin(X0 * 1000, Y1 * 1000, FINE * 1000, FINE * 1000)
     srcs = [rasterio.open(f) for f in sorted(DTM.glob("dtm50_*.tif"))]
-    mos, mos_t = merge(srcs, nodata=-9999.0)
-    crs = srcs[0].crs
-    for s in srcs:
+    l_, b_, r_, t_ = transform_bounds(PROJ4, srcs[0].crs, X0 * 1000, Y0 * 1000, X1 * 1000, Y1 * 1000)
+    touch = [s for s in srcs if s.bounds.left < r_ and s.bounds.right > l_ and s.bounds.bottom < t_ and s.bounds.top > b_]
+    for s in set(srcs) - set(touch):
         s.close()
-    log("DTM mosaic", mos.shape)
-    kv = np.full((H, W), np.nan, np.float32)
-    reproject(mos[0].astype(np.float32), kv, src_transform=mos_t, src_crs=crs, src_nodata=-9999.0,
-              dst_transform=dst_t, dst_crs=PROJ4, dst_nodata=np.nan, resampling=Resampling.average)
-    del mos
+    srcs = touch
+    kv = np.full((H, W), np.nan, np.float32)            # stays NaN without a Kartverket tile in the box
+    if srcs:
+        mos, mos_t = merge(srcs, nodata=-9999.0)
+        crs = srcs[0].crs
+        for s in srcs:
+            s.close()
+        log("DTM mosaic", mos.shape)
+        reproject(mos[0].astype(np.float32), kv, src_transform=mos_t, src_crs=crs, src_nodata=-9999.0,
+                  dst_transform=dst_t, dst_crs=PROJ4, dst_nodata=np.nan, resampling=Resampling.average)
+        del mos
     log("DTM on the plane; Kartverket land share", float(np.mean(kv > 0)))
     # Copernicus GLO-90, tile by tile into its own window of the destination
     inv = Transformer.from_crs(PROJ4, "EPSG:4326", always_xy=True)
@@ -143,7 +149,9 @@ def block(a):
     return a.reshape(H // B, B, W // B, B).mean((1, 3), dtype=np.float64).astype(np.float32)
 
 
-def main():
+def descriptors():
+    """The 28 descriptors on the 1 km grid of the box X0 .. X1, Y0 .. Y1 (module globals; rows north):
+    fields (28, H, W), names, and the cell centres xy (H, W, 2), lon, lat."""
     e = elevation_200m()[::-1].copy()                  # rows north
     log("200 m grid", e.shape)
     names, fields = [], []
@@ -190,6 +198,11 @@ def main():
     gxk, gyk = np.meshgrid(xc, yc)
     xy = np.stack([gxk, gyk], -1)
     lon, lat = Transformer.from_crs(PROJ4, "EPSG:4326", always_xy=True).transform(gxk * 1000, gyk * 1000)
+    return F, names, xy, lon, lat
+
+
+def main():
+    F, names, xy, lon, lat = descriptors()
     out = ROOT / "static" / "terrain_descriptors_1km_norway.npz"
     np.savez_compressed(out, fields=F, names=np.array(names), lat=lat.astype(np.float32), lon=lon.astype(np.float32),
                         xy=xy.astype(np.float32))

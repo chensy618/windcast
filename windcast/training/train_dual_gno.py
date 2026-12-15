@@ -26,6 +26,8 @@ the point forecast winds and the baseline (the residual is against the mean of t
 a branch without chosen models is dropped. Not combined with --phys (built from the four-model mean).
 --enc-r / --enc-g resnet: a fixed-resolution CNN control (windcast/models/resnet.py) in place of the
 operator encoder. Without --zero-init the output projection keeps its default random initialisation.
+--wide: the regional branch on the wide 2.5 km grid (scripts/build_lam_samples.py --wide: the whole
+map area of the website + 20 km, 412 x 328 cells) instead of 345 x 299; run name + _wide.
 
 Encoder inputs: u10, v10, t2m, MSLP of both models of the branch (z-scored, train statistics) +
 5 time channels (lead / 66, hour and day-of-year sin / cos of the valid time). No coordinate
@@ -71,12 +73,13 @@ R_ENCODERS = ["fno", "tfno", "uno", "localno", "resnet"]
 
 
 class DualData:
-    def __init__(self, device, phys="none", stations="base", models=tuple(MODELS), fields6=False, use_terrain=True):
+    def __init__(self, device, phys="none", stations="base", models=tuple(MODELS), fields6=False, use_terrain=True,
+                 wide=False):
         # stations 'ext': + the Swedish / Finnish stations (build_multimodel_samples.py --nordic,
         # build_lam_samples.py --stations ext, ...); their spatial groups are 5..7 (groups_for)
         sfx = "" if stations == "base" else f"_{stations}"
         data_g = DATA_G.with_name(DATA_G.name + sfx)
-        data_r = DATA_G.with_name(DATA_G.name + sfx + ("_lam6" if fields6 else "_lam"))   # build_lam_samples.py [--fields6]
+        data_r = DATA_G.with_name(DATA_G.name + sfx + ("_lam6" if fields6 else "_lamw" if wide else "_lam"))   # build_lam_samples.py [--fields6 | --wide]
         self.fields = FIELDS6 if fields6 else FIELDS
         terrain = TERRAIN.with_name(f"station_terrain{sfx}.npz")
         phys_file = PHYS.with_name(PHYS.stem + sfx + ".npz")
@@ -381,6 +384,8 @@ def main():
                     help="ext: + the Swedish / Finnish stations (spatial groups 5..7); run name + _ext")
     ap.add_argument("--no-terrain", action="store_true",
                     help="ablation: drop the 28 terrain point features T(x); run name + _noterr")
+    ap.add_argument("--wide", action="store_true",
+                    help="regional branch on the wide 2.5 km grid (build_lam_samples.py --wide); run name + _wide")
     ap.add_argument("--epochs", type=int, default=40)
     ap.add_argument("--lr", type=float, default=1e-5)
     ap.add_argument("--bs", type=int, default=16)
@@ -390,7 +395,9 @@ def main():
     rng = np.random.default_rng(a.seed)
     dev = torch.device("cuda")
     models = a.models.split(",")
-    D = DualData(dev, phys=a.phys, stations=a.stations, models=models, fields6=a.fields6, use_terrain=not a.no_terrain)
+    assert not (a.wide and (a.fields6 or a.stations != "base")), "--wide: four fields, base stations"
+    D = DualData(dev, phys=a.phys, stations=a.stations, models=models, fields6=a.fields6, use_terrain=not a.no_terrain,
+                 wide=a.wide)
     assert 0 <= a.fold < D.n_groups
     if len(D.models) < 4:                    # the branches follow the chosen models
         a.branches = "both" if D.msel_g and D.msel_r else ("global" if D.msel_g else "regional")
@@ -427,6 +434,8 @@ def main():
         name += "_f6"
     if a.no_terrain:
         name += "_noterr"
+    if a.wide:
+        name += "_wide"
     name += f"_lr{a.lr:g}"
     if a.max_train:
         name += "_smoke"

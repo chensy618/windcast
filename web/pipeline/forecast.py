@@ -13,7 +13,7 @@ Each configuration is the mean of 15 models (5 station groups x 3 seeds); the sp
 of their wind speeds. The normalisation of the training data is rebuilt by Data (dual-gno: the
 statistics cached by dual.py --prepare).
 
-Inputs at every 1 km cell (static/terrain_descriptors_1km.npz), as in training:
+Inputs at every 1 km cell (static/terrain_descriptors_1km.npz; _wide with dual.WIDE), as in training:
 * global models (IFS, AIFS, GFS): bilinear from the 0.25 deg grid;
 * MEPS / AROME-Arctic: the nearest 2.5 km cell (training used it at the stations); cells farther
   than 2 km from any MEPS cell (outside its northern window) get no nwp-* forecast;
@@ -66,7 +66,11 @@ CONFIGS = {f"{g}-{'mlp' if h == 'point' else h}": dict(group=g, head=h, label=f"
 GROUP_LABEL["dual"] = "IFS + AIFS + MEPS + AROME-Arctic"
 CONFIGS["dual-gno"] = dict(group="dual", head="gno", label=f"WindCast · {GROUP_LABEL['dual']}")
 DATA0, GRID0 = tso.DATA, tso.GRID_FILE
-STATIC_VERSION = 3   # bump to rewrite OUT/static
+# with the wide WindCast (dual.WIDE) the 1 km grid is the wide one (scripts/build_terrain_wide.py: the old
+# grid + columns east, so that it holds the whole map area; the old cells keep their index and values)
+if dual.WIDE:
+    DESC = ROOT / "static" / "terrain_descriptors_1km_wide.npz"
+STATIC_VERSION = 4 if dual.WIDE else 3   # bump to rewrite OUT/static
 ARCHIVE = ROOT / "windcast_forecasts"   # kept for good (training data); run_latest.py adds the observations
 ARCHIVE_GRID = {"dual-gno"}       # configurations whose whole 1 km field is kept (others: stations only)
 CROP_SOUTH = 85      # southernmost image rows (km) left blank: the terrain grid has artefacts there

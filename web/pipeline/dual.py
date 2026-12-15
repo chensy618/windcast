@@ -18,6 +18,11 @@ Inputs, as in training (DualData) and in scripts/eval_metnordic_grid.py:
   and the 5 time features;
 * every channel is z-scored with the statistics of the training data (STATS, from --prepare).
 Cells outside the 2.5 km grid get no forecast.
+
+WIDE: the model trained with the regional branch on the wide 2.5 km grid (train_dual_gno.py --wide,
+scripts/build_lam_samples.py --wide), which holds the whole map area (area.py AREA); its runs end in
+_wide, its statistics in STATS (_wide). The live MEPS / AROME-Arctic files (download_meps.py --window
+grid) cover it.
 """
 import argparse
 import json
@@ -35,7 +40,8 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(REPO), str(REPO / "scripts")]
 PERIOD = "2024-03-01_2026-11-14"
 from build_group_samples import LAMBERT_VARS, path as group_path  # noqa: E402
-from build_lam_samples import GRID_X, GRID_Y, Nearest  # noqa: E402
+import build_lam_samples as bls  # noqa: E402
+from build_lam_samples import Nearest  # noqa: E402
 from windcast.geo import to_plane  # noqa: E402
 
 # torch and the training module are imported only where the models run (forecast), so that
@@ -44,9 +50,12 @@ ROOT = Path("/cluster/work/projects/nn8106k/siyan/windcast")
 DATA_G = ROOT / "cache" / f"multimodel_{PERIOD}"           # as train_dual_gno.DATA_G / DATA_R (+ _lam)
 TERRAIN = ROOT / "cache" / "station_terrain.npz"
 TRAIN = ("2024-03-01", "2025-12-31")                        # train_station_operator.PERIODS[PERIOD]["train"]
-RUN_TAG = "rg60_rr10_r16m8x16_g16m8x16_z0_head-mlp"
+WIDE = False                                                # the wide regional grid (see above)
+GRID_X, GRID_Y = (bls.GRID_X_WIDE, bls.GRID_Y_WIDE) if WIDE else (bls.GRID_X, bls.GRID_Y)
+LAM = "_lamw" if WIDE else "_lam"                           # regional samples: DATA_G + LAM
+RUN_TAG = "rg60_rr10_r16m8x16_g16m8x16_z0_head-mlp" + ("_wide" if WIDE else "")
 RUNS = ROOT / f"runs_dual_{PERIOD}"
-STATS = ROOT / "cache" / f"web_dual_stats_{PERIOD}.npz"
+STATS = ROOT / "cache" / f"web_dual_stats_{PERIOD}{'_wide' if WIDE else ''}.npz"
 FIELDS = ["10u", "10v", "2t", "msl"]                       # train_dual_gno.FIELDS
 G_MODELS, R_MODELS = ["ifs", "aifs"], ["meps", "arome_arctic"]
 MODELS = G_MODELS + R_MODELS
@@ -59,7 +68,7 @@ def prepare():
     s.d. over every 4th (global) / 16th (regional) training run, the point-wind and residual
     statistics over all training samples, the station mean / s.d. of the terrain descriptors."""
     dg = dict(np.load(f"{DATA_G}.npz", allow_pickle=True))
-    dr = dict(np.load(f"{DATA_G}_lam.npz", allow_pickle=True))
+    dr = dict(np.load(f"{DATA_G}{LAM}.npz", allow_pickle=True))
     assert (dg["inits"] == dr["inits"]).all() and (dg["station"] == dr["station"]).all()
     inits = pd.DatetimeIndex(dg["inits"])
     keep = dg["keep"] & dr["keep"]
@@ -79,7 +88,7 @@ def prepare():
                 g.std((0, 1, 4, 5)).reshape(1, -1, 1, 1) + 1e-6)
 
     gmu, gsd = grid_stats(DATA_G, dg, 4)
-    rmu, rsd = grid_stats(f"{DATA_G}_lam", dr, 16)
+    rmu, rsd = grid_stats(f"{DATA_G}{LAM}", dr, 16)
     t = np.load(TERRAIN, allow_pickle=True)
     val = t["values"].astype(np.float64)
     np.savez(STATS, gmu=gmu, gsd=gsd, rmu=rmu, rsd=rsd, y_std=float(np.nanstd(y[tr])),
@@ -119,7 +128,7 @@ def read_inputs(init, S):
         with netCDF4.Dataset(group_path(m, init)) as ds:
             fl = [int(x) for x in ds["lead"][:]]
             jl = [fl.index(ld) for ld in leads]
-            near = Nearest(ds, np.zeros((1, 2)))
+            near = Nearest(ds, np.zeros((1, 2)), GRID_X, GRID_Y)
             v = np.stack([np.ma.filled(ds[LAMBERT_VARS[fn]][:].astype(np.float32), np.nan)[jl] for fn in FIELDS], 1)
             v = v.reshape(L, len(FIELDS), -1)
             v[:, FIELDS.index("msl")] /= 100.0
@@ -254,7 +263,7 @@ def check(init):
     """The inputs rebuilt from the files for a run of the samples equal the training grids."""
     S = dict(np.load(STATS, allow_pickle=True))
     gg, rg = read_inputs(pd.Timestamp(init), S)
-    for sfx, arr, name in (("", gg, "global"), ("_lam", rg, "regional")):
+    for sfx, arr, name in (("", gg, "global"), (LAM, rg, "regional")):
         d = np.load(f"{DATA_G}{sfx}.npz", allow_pickle=True)
         n = pd.DatetimeIndex(d["inits"]).get_loc(pd.Timestamp(init))
         mm = np.load(f"{DATA_G}{sfx}_grid.npy", mmap_mode="r")

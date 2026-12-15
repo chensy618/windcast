@@ -20,6 +20,12 @@ download_meps.py --pl) -> multimodel_<TAG>_lam6.npz / _lam6_grid.npy.
 At the stations: the nearest native cell of each model (as in build_group_samples.py).
 Runs where one of the two models is missing get keep = False.
 
+--wide: the wide grid (GRID_X_WIDE, GRID_Y_WIDE: x -447.5 .. 580 km, y -377.5 .. 440 km, 412 x 328
+cells): the whole map area of the website (web/pipeline/area.py AREA, 64.8-71.4 N, 11-31.8 E) + 20 km,
+so that WindCast covers all of it. Read from ROOT/<model>_wide (download_meps.py --window wide,
+slurm/download.slurm mepsw* aromew*), fields 10u, 10v, 2t, msl only -> multimodel_<TAG>_lamw.npz /
+_lamw_grid.npy (~52 GB for the extended period). AROME-Arctic misses 9 % of it (south-east): MEPS there.
+
 OUT ROOT/cache/multimodel_2024-03-01_2025-09-12_lam.npz        keys of the base file, + grid_x, grid_y (km)
     ROOT/cache/multimodel_2024-03-01_2025-09-12_lam_grid.npy   (N, L, 2, 9, 299, 345) float16 (~45 GB)
 """
@@ -41,6 +47,9 @@ FIELDS = ["10u", "10v", "2t", "msl", "fg10", "rh2m", "tcc", "tp6", "blh"]
 FILE_VARS = {**LAMBERT_VARS, "fg10": "fg10", "rh2m": "rh2m", "tcc": "tcc", "tp6": "tp_acc", "blh": "blh"}
 GRID_X = np.arange(-410.0, 450.01, 2.5)
 GRID_Y = np.arange(-340.0, 405.01, 2.5)
+GRID_X_WIDE = np.arange(-447.5, 580.01, 2.5)    # --wide (412 cells; contains GRID_X, same cell centres)
+GRID_Y_WIDE = np.arange(-377.5, 440.01, 2.5)    # (328 cells)
+FIELDS_WIDE = ["10u", "10v", "2t", "msl"]
 MAX_KM = 2.5   # a grid cell further than this from every native cell is outside the model's window
 FIELDS6 = ["10u", "10v", "2t", "msl", "sp", "t850"]
 EXTRA = {"sp": "_sfc2", "t850": "_pl"}          # fields from the extra downloads: directory suffix
@@ -49,10 +58,10 @@ EXTRA = {"sp": "_sfc2", "t850": "_pl"}          # fields from the extra download
 class Nearest:
     """Native 2.5 km window -> the common grid (nearest cell) and the stations (nearest cell)."""
 
-    def __init__(self, ds, st_xy):
+    def __init__(self, ds, st_xy, gx=None, gy=None):
         p = to_plane(ds["lon"][:], ds["lat"][:]).reshape(-1, 2)
         self.shape = ds["lon"].shape
-        XX, YY = np.meshgrid(GRID_X, GRID_Y)
+        XX, YY = np.meshgrid(GRID_X if gx is None else gx, GRID_Y if gy is None else gy)
         tree = cKDTree(p)
         dist, self.idx = tree.query(np.stack([XX.ravel(), YY.ravel()], -1))
         self.inside = dist <= MAX_KM
@@ -63,15 +72,18 @@ class Nearest:
 def main():
     # ext: + the Swedish / Finnish stations; the grid does not depend on the stations, so the
     # base grid file is linked and only the station values are read
-    global FIELDS
+    global FIELDS, GRID_X, GRID_Y
     args = sys.argv[1:]
-    six = "--fields6" in args
-    args = [x for x in args if x != "--fields6"]
+    six, wide = "--fields6" in args, "--wide" in args
+    args = [x for x in args if x not in ("--fields6", "--wide")]
+    assert not (six and wide), "--fields6 and --wide are not combined"
     sfx = "_ext" if args == ["--stations", "ext"] else ""
     assert sfx or not args, "usage: build_lam_samples.py [--stations ext] [--fields6]"
-    gsfx = "_lam6" if six else "_lam"
+    gsfx = "_lam6" if six else "_lamw" if wide else "_lam"
     if six:
         FIELDS = FIELDS6
+    if wide:
+        FIELDS, GRID_X, GRID_Y = FIELDS_WIDE, GRID_X_WIDE, GRID_Y_WIDE
     base = dict(np.load(ROOT / "cache" / f"multimodel_{TAG}{sfx}.npz", allow_pickle=True))
     inits, leads = pd.DatetimeIndex(base["inits"]), [int(x) for x in base["leads"]]
     st_xy = base["xy"].astype(float)
@@ -90,6 +102,8 @@ def main():
         vals = {}
         for k, m in enumerate(MODELS):
             f = path(m, t)
+            if wide:                                   # ROOT/<model>_wide/YYYY/<model>_YYYYMMDDTHH.nc
+                f = f.parents[1].with_name(f.parents[1].name + "_wide") / f.parent.name / f.name
             try:
                 ds = netCDF4.Dataset(f)
                 xds = {fn: netCDF4.Dataset(f.parents[1].with_name(f.parents[1].name + d) / f.parent.name / f.name)
@@ -105,7 +119,7 @@ def main():
                 fl = [int(x) for x in ds["lead"][:]]
                 if any(ld not in fl for ld in leads):
                     break
-                if any(ld - 6 not in fl for ld in leads if ld >= 6):
+                if "tp6" in FIELDS and any(ld - 6 not in fl for ld in leads if ld >= 6):
                     break
                 jl = [fl.index(ld) for ld in leads]
                 if m not in near or near[m].shape != ds["lon"].shape:

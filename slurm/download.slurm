@@ -100,6 +100,18 @@ LOG[ifsskt]=$W/ecmwf_skt/logs/dl_ifs.log
 CMD[aifsskt]="scripts/download_ecmwf.py --model aifs --fields skt --out $W/ecmwf_skt --start 2024-03-01 --end 2026-11-14"
 LOG[aifsskt]=$W/ecmwf_skt/logs/dl_aifs.log
 
+# wide WindCast (2026-12-15): MEPS and AROME-Arctic 10u, 10v, 2t, msl, 6-hourly leads, on the wide
+# window (the whole map area of the website, scripts/download_meps.py --window wide), over the
+# extended sample period, for scripts/build_lam_samples.py --wide:
+#   sbatch slurm/download.slurm mepsw1 mepsw2 mepsw3 aromew1 aromew2 aromew3
+WIDE="--window wide --vars u10 v10 t2m msl --leads 0 6 12 18 24 30 36 42 48 54 60 66"
+i=0; while read -r a b; do i=$((i + 1))
+  CMD[mepsw$i]="scripts/download_meps.py $WIDE --out $W/meps_wide --start $a --end $b"
+  LOG[mepsw$i]=$W/meps_wide/logs/dl_$i.log
+  CMD[aromew$i]="scripts/download_meps.py --model arome_arctic $WIDE --out $W/arome_arctic_wide --start $a --end $b"
+  LOG[aromew$i]=$W/arome_arctic_wide/logs/dl_$i.log
+done < <(chunks 3 2024-02-28 2026-11-14)
+
 echo "job $SLURM_JOB_ID on $(hostname), streams: ${STREAMS[*]}, resubmit $N/$MAX_RESUBMIT"
 declare -A PID
 for s in "${STREAMS[@]}"; do
