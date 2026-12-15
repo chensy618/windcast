@@ -43,6 +43,7 @@
     <div class="model-pick">
       <label for="model">Model</label>
       <select id="model"></select>
+      <span class="model-name" id="model-name" hidden></span>
       <span class="model-note" id="model-note"></span>
     </div>
     <div class="now" id="now"></div>
@@ -115,13 +116,12 @@
     <div>
       <h3>What this is</h3>
       <p>Forecasts of the 10 m wind at 1 km, corrected for the local terrain by neural operators and neural networks.</p>
-      <p><b>WindCast</b> reads IFS, AIFS, MEPS and AROME-Arctic with neural operators and adds the terrain of each cell. It covers the MEPS area, land and sea; over the sea it is not checked against observations. The other models cover the land only.</p>
-      <p>The three other models use IFS + AIFS only: an MLP on the terrain, alone or after an SFNO / FNO on the 0.25° fields.</p>
+      <p><b>WindCast</b> reads IFS, AIFS, MEPS and AROME-Arctic with neural operators and adds the terrain of each cell. It covers the MEPS area, land and sea; over the sea it is not checked against observations.</p>
       <p>Each forecast is the mean of 15 trained copies (5 station splits × 3 seeds); the shaded band is their spread (1 s.d.).</p>
     </div>
     <div>
       <h3>How good is it</h3>
-      <p>Error of the wind (vector RMSE) at stations the models never saw in training, against the IFS + AIFS mean. Lower is better. Switch between the chosen station and all stations.</p>
+      <p>Error of the wind (vector RMSE) at stations the model never saw in training, against the IFS + AIFS mean. Lower is better. Switch between the chosen station and all stations.</p>
       <div id="verif"></div>
     </div>
   </section>

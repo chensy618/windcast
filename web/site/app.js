@@ -220,7 +220,7 @@ function renderNow() {
 function renderTable() {
   const s = series(), msg = $("tbl-msg");
   if (s === undefined) { $("tbl").innerHTML = ""; msg.hidden = false; msg.textContent = "Loading the forecast for this place…"; return; }
-  if (!s) { $("tbl").innerHTML = ""; msg.hidden = false; msg.textContent = S.cfg === "dual-gno" ? "WindCast has no forecast here (outside the MEPS area). Choose an ECMWF model or another place."
+  if (!s) { $("tbl").innerHTML = ""; msg.hidden = false; msg.textContent = S.cfg === "dual-gno" ? "WindCast has no forecast here (outside the MEPS area). Choose another place."
     : "This model has no forecast here: the ECMWF models cover the land only. Choose WindCast or another place."; return; }
   msg.hidden = true;
   const hasObs = S.loc.kind === "station", now = Date.now(), k0 = Math.max(0, nowIndex() - 6);
@@ -243,7 +243,7 @@ let graphToken = 0;
 async function renderGraph() {
   const token = ++graphToken, box = $("chart"), cur = series();
   const isSt = S.loc.kind === "station", all = $("all-models").checked && isSt;
-  $("all-wrap").hidden = !isSt;
+  $("all-wrap").hidden = !isSt || Object.keys(S.F.configs).length < 2;
   if (!cur) { box.innerHTML = `<p class="msg">${cur === undefined ? "Loading…" : "This model has no forecast here."}</p>`; $("legend").innerHTML = ""; return; }
   const cfgs = [S.cfg, ...(all ? Object.keys(S.F.configs).filter(c => c !== S.cfg) : [])];
   // past days (stations only): the earlier runs, loaded on first use
@@ -731,6 +731,9 @@ function fillModels() {
   const sel = $("model");
   const ids = ORDER.filter(c => S.F.configs[c]).concat(Object.keys(S.F.configs).filter(c => !ORDER.includes(c)));
   sel.innerHTML = ids.map(c => `<option value="${c}">${S.F.configs[c].label}</option>`).join("");
+  sel.hidden = ids.length < 2;                            // one model: its name, no choice
+  $("model-name").hidden = !sel.hidden;
+  $("model-name").textContent = S.F.configs[ids[0]].label;
   const saved = store.get("wc-model");
   S.cfg = S.F.configs[saved] ? saved : ids[0];
   sel.value = S.cfg;
@@ -762,7 +765,7 @@ function renderVerif() {
   const st = S.loc && S.loc.kind === "station" && v.stations ? v.stations[S.loc.id] : null;
   const one = st && S.verifScope !== "all";              // this station's numbers
   const rows = [["IFS + AIFS mean · reference", null, one ? st.reference : mean(v.rmse_reference)]];
-  for (const c of ORDER) if (v.configs[c]) rows.push([(S.F.configs[c] || { label: c }).label, c, one ? st[c] : mean(v.configs[c].rmse)]);
+  for (const c of ORDER) if (v.configs[c] && S.F.configs[c]) rows.push([(S.F.configs[c] || { label: c }).label, c, one ? st[c] : mean(v.configs[c].rmse)]);
   const r2 = x => Math.round(x * 100) / 100;          // the change is computed from the RMSE as shown
   const ref = r2(rows[0][2]);
   const seg = st ? `<div class="seg verif-scope" role="group" aria-label="Which stations">` +

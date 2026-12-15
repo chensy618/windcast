@@ -4,7 +4,7 @@
 
 Configurations (CONFIGS), trained with the 1 km terrain descriptors
 (windcast/training/train_station_operator.py --inputs terrain --lr 1e-5):
-    ecmwf-*  IFS + AIFS                         (runs <model>_terrain_g<k>_s<s>_lr1e-05)
+    ecmwf-*  IFS + AIFS                         (runs <model>_terrain_g<k>_s<s>_lr1e-05; not published)
 The IFS + GFS + MEPS + AROME-Arctic group ("nwp", runs ..._nwp_lr1e-05) is no longer published:
 GFS is not used on the website; add "nwp" back to GROUPS to restore it.
     *-sfno / *-fno: operator on the 0.25 deg fields + MLP head; *-mlp: MLP head only.
@@ -58,7 +58,9 @@ import area  # noqa: E402  (web/pipeline/area.py: the map's area, IFS + AIFS whe
 
 ROOT = tso.ROOT
 ECMWF_FIELDS = ["10u", "10v", "2t", "msl", "sp", "t850"]
-GROUPS = {"ecmwf": ["ifs", "aifs"]}             # + "nwp": ["ifs", "gfs", "meps", "arome_arctic"] (not published)
+# only WindCast (dual-gno) is published since 2026-12-15; "ecmwf": ["ifs", "aifs"] restores the IFS + AIFS
+# configurations (ecmwf-sfno / -fno / -mlp), "nwp": ["ifs", "gfs", "meps", "arome_arctic"] the NWP group
+GROUPS = {}
 GROUP_LABEL = {"ecmwf": "IFS + AIFS", "nwp": "IFS + GFS + MEPS + AROME-Arctic"}
 HEADS = {"sfno": "SFNO + MLP", "fno": "FNO + MLP", "point": "MLP"}
 CONFIGS = {f"{g}-{'mlp' if h == 'point' else h}": dict(group=g, head=h, label=f"{HEADS[h]} · {GROUP_LABEL[g]}")

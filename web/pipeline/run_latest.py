@@ -30,9 +30,10 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(REPO), str(REPO / "scripts")]
 from build_group_samples import path as group_path  # noqa: E402
 
-GROUPS = {"ecmwf": ["ifs", "aifs"],
-          "dual": ["ifs", "aifs", "meps", "arome_arctic"]}          # dual-gno: WindCast (web/pipeline/dual.py)
-N_CONFIGS = 4
+# only WindCast is published (2026-12-15); the IFS + AIFS configurations ("ecmwf": ["ifs", "aifs"] ->
+# ecmwf-sfno / -fno / -mlp) can be restored here and in forecast.py GROUPS
+GROUPS = {"dual": ["ifs", "aifs", "meps", "arome_arctic"]}          # dual-gno: WindCast (web/pipeline/dual.py)
+N_CONFIGS = 1
 LEADS6 = [str(x) for x in range(0, 67, 6)]
 
 
