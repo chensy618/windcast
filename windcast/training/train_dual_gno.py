@@ -24,6 +24,8 @@ sampling of the latent fields at x (control). --branches global|regional drops o
 --models ifs,aifs,meps,arome (any subset) restricts everything to those models: the encoder inputs,
 the point forecast winds and the baseline (the residual is against the mean of the chosen models);
 a branch without chosen models is dropped. Not combined with --phys (built from the four-model mean).
+--enc-r / --enc-g resnet: a fixed-resolution CNN control (windcast/models/resnet.py) in place of the
+operator encoder. Without --zero-init the output projection keeps its default random initialisation.
 
 Encoder inputs: u10, v10, t2m, MSLP of both models of the branch (z-scored, train statistics) +
 5 time channels (lead / 66, hour and day-of-year sin / cos of the valid time). No coordinate
@@ -64,8 +66,8 @@ RUNS = ROOT / f"runs_dual{RUN_SFX}"
 FIELDS = ["10u", "10v", "2t", "msl"]
 MODELS = ["ifs", "aifs", "meps", "arome"]                 # the order of the four-model samples
 FIELDS6 = ["10u", "10v", "2t", "msl", "sp", "t850"]       # --fields6: the same six fields for all four models
-G_ENCODERS = ["sfno", "fno", "tfno", "uno"]
-R_ENCODERS = ["fno", "tfno", "uno", "localno"]
+G_ENCODERS = ["sfno", "fno", "tfno", "uno", "resnet"]
+R_ENCODERS = ["fno", "tfno", "uno", "localno", "resnet"]
 
 
 class DualData:

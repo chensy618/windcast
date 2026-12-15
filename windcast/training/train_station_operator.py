@@ -406,6 +406,9 @@ def build_grid_model(kind, n_in, H, W, width, modes, layers, n_out=2):
                            n_heads=[2] * layers, per_layer_scaling_factors=[[1, 1]] * layers,
                            attention_scaling_factors=[1] * layers, use_positional_encoding=False)
         return CodanoHead(codano, n_in, n_out)
+    if kind == "resnet":   # control: fixed-resolution CNN (windcast/models/resnet.py), `layers` residual blocks
+        from windcast.models.resnet import ResNet
+        return ResNet(n_in, n_out, width=width, blocks=layers)
     raise ValueError(kind)
 
 
